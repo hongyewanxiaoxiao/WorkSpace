@@ -1,10 +1,12 @@
 import wasmUrl from 'sql.js/dist/sql-wasm-browser.wasm?url';
+import { decode, encode } from './base64';
 import { createWorkbenchAPI } from '../../core/api';
 import { DatabaseManager, type DatabaseStorage } from '../../core/db/database';
 import { registerHandlers } from '../../core/handlers';
-import { collectNewReminders } from '../../core/lib/reminders';
+import { createMaintenance } from '../../core/lib/maintenance';
 
 type NativeEvent =
+  | { eventName: 'visibility'; visible: boolean }
   | { eventName: 'beforeClose'; token: string }
   | { eventName: 'maintenance'; resumed: boolean };
 type NativeResponse = { id: number; success: boolean; value?: unknown; error?: string };
@@ -55,21 +57,9 @@ function connect(webview: WebView) {
     },
     subscribe(listener: (event: NativeEvent) => void) {
       listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
-}
-
-function encode(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 8192) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
-  }
-  return btoa(chunks.join(''));
-}
-
-function decode(value: string): Uint8Array {
-  const raw = atob(value);
-  return Uint8Array.from(raw, character => character.charCodeAt(0));
 }
 
 function createStorage(proxy: StorageProxy): DatabaseStorage {
@@ -88,7 +78,7 @@ function createStorage(proxy: StorageProxy): DatabaseStorage {
       if (response[0] !== 'A' && response[0] !== 'L') throw new Error('无法读取工作台数据库');
       return { source: response[0] === 'A' ? 'active' : 'legacy', bytes: decode(response.slice(1)) };
     },
-    copyLegacyBackups: () => { call('copyLegacyBackups'); },
+    copyLegacyBackups: (wallpaper: string | null) => call('copyLegacyBackups', wallpaper ?? '') || null,
     writeDatabase: bytes => { call('writeDatabase', '', encode(bytes)); },
     writeBackup: (name, bytes) => { call('writeBackup', name, encode(bytes)); },
     backupModified: name => {
@@ -97,6 +87,13 @@ function createStorage(proxy: StorageProxy): DatabaseStorage {
     },
     pruneAutoBackups: cutoff => { call('pruneAutoBackups', cutoff); },
     exportBackup: (token, bytes) => { call('exportBackup', token, encode(bytes)); },
+    exportFull: (token,bytes,media) => {call('exportFull',token,(media ?? '')+'\n'+encode(bytes));},
+    stageFull: token => {
+      const response=call('stageFull',token), divider=response.indexOf('\n');
+      return {media:response.slice(0,divider)||null,bytes:decode(response.slice(divider+1))};
+    },
+    installFull: () => call('installFull') || null,
+    finishFull: committed => {call('finishFull',committed?'commit':'rollback');},
     readImport: token => decode(call('readImport', token)),
     randomUUID: () => crypto.randomUUID(),
   };
@@ -114,56 +111,36 @@ export async function initializeWebView() {
     const db = new DatabaseManager(createStorage(webview.hostObjects.sync.workbenchStorage), () => wasmUrl);
     await db.init();
 
-    const closeHandlers = new Set<() => Promise<boolean>>();
     const maintenanceHandlers = new Set<(error?: string) => void>();
     const handlers = new Map<string, WorkbenchHandler>();
-    let lastMaintenanceError = '';
     const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-    async function runMaintenance(resumed = false) {
-      const errors: string[] = [];
-      let backupChanged = false;
-      try {
-        backupChanged = db.checkDailyAutoBackup();
-      } catch (error) {
-        errors.push(`自动备份未完成：${describe(error)}`);
-      }
-      try {
-        const [settings] = db.query("SELECT minimize_to_tray FROM app_settings WHERE id = 'settings';");
-        if (settings?.minimize_to_tray) {
-          const reminders = collectNewReminders(db);
-          if (reminders.length) {
-            const more = reminders.length > 3 ? `\n另有 ${reminders.length - 3} 项，打开工作台查看。` : '';
-            await host.request('system:notify', '家人与纪念日', (reminders.slice(0, 3).join('\n') + more).slice(0, 255));
-          }
-        }
-      } catch (error) {
-        errors.push(`纪念日提醒未完成：${describe(error)}`);
-      }
-      const message = errors.join('\n');
-      if (resumed || backupChanged || message !== lastMaintenanceError) {
-        for (const listener of maintenanceHandlers) listener(message === lastMaintenanceError ? undefined : message);
-      }
-      lastMaintenanceError = message;
-    }
+    const runMaintenance = createMaintenance(db,
+      (title, body) => host.request<boolean>('system:notify', title, body),
+      error => { for (const listener of maintenanceHandlers) listener(error); });
 
     async function syncTray() {
       try {
-        const [settings] = db.query("SELECT minimize_to_tray, close_to_tray FROM app_settings WHERE id = 'settings';");
-        await host.request('tray:configure', Boolean(settings?.minimize_to_tray), Boolean(settings?.close_to_tray));
+        const [settings] = db.query("SELECT minimize_to_tray, close_to_tray, launch_at_startup, startup_silent_to_tray FROM app_settings WHERE id = 'settings';");
+        await host.request('tray:configure', Boolean(settings?.minimize_to_tray), Boolean(settings?.close_to_tray), Boolean(settings?.startup_silent_to_tray && settings?.launch_at_startup));
+        await host.request('startup:configure', Boolean(settings?.launch_at_startup));
       } catch (error) {
         for (const listener of maintenanceHandlers) listener(`托盘设置更新失败：${describe(error)}`);
       }
     }
 
     registerHandlers(db, (channel, handler) => handlers.set(channel, handler), {
+      chooseWallpaper: preview => host.request<string | null>('wallpaper:choose', preview),
+      copyWallpaperDraft: name => host.request<string>('wallpaper:copyDraft', name),
+      discardWallpaper: name => host.request('wallpaper:discard', name),
+      configureStartup: enabled => host.request('startup:configure', enabled),
       chooseExport: filename => host.request<Selection | null>('backup:chooseExport', filename),
       chooseImport: () => host.request<Selection | null>('backup:chooseImport'),
       openDataDirectory: () => host.request('system:openDataDirectory'),
       notify: (title, body) => host.request<boolean>('system:notify', title.slice(0, 63), body.slice(0, 255)),
       openExternal: url => host.request('system:openExternal', url),
-    }, () => {
-      void syncTray().then(() => runMaintenance());
+    }, change => {
+      if (change === 'settings') void syncTray().then(() => runMaintenance());
+      else void runMaintenance();
     });
 
     window.electronAPI = createWorkbenchAPI({
@@ -172,10 +149,11 @@ export async function initializeWebView() {
         if (!handler) throw new Error('此工作台操作不可用');
         return handler(...args);
       },
-      onBeforeClose: handler => {
-        closeHandlers.add(handler);
-        return () => { closeHandlers.delete(handler); };
-      },
+      onBeforeClose: handler => host.subscribe(event => {
+        if (event.eventName === 'beforeClose')
+          void handler().catch(() => false).then(saved => host.request('close:ready', event.token, saved))
+            .catch(error => console.error(error));
+      }),
       onMaintenance: handler => {
         maintenanceHandlers.add(handler);
         return () => { maintenanceHandlers.delete(handler); };
@@ -183,18 +161,16 @@ export async function initializeWebView() {
     });
 
     host.subscribe(event => {
-      if (event.eventName === 'maintenance') {
+      if (event.eventName === 'visibility') {
+        document.documentElement.dataset.hostHidden = String(!event.visible);
+        window.dispatchEvent(new Event('workbench-visibility'));
+      } else if (event.eventName === 'maintenance') {
         void runMaintenance(event.resumed);
-      } else if (event.eventName === 'beforeClose') {
-        void Promise.all([...closeHandlers].map(handler => Promise.resolve().then(handler)))
-          .then(results => results.every(Boolean), () => false)
-          .then(saved => host.request('close:ready', event.token, saved))
-          .catch(error => console.error(error));
       }
     });
 
     await syncTray();
-    await host.request('app:ready');
+    return () => host.request('app:ready');
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     void host.request('app:failed', `请检查工作台数据目录和备份。\n\n${detail}`.slice(0, 5000))

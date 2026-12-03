@@ -11,7 +11,9 @@ process.env.TZ = 'Asia/Shanghai';
 // Require modules from dist-electron
 const { DatabaseManager } = require('../dist-electron/electron/db/database');
 const { calculateNextAnniversary } = require('../dist-electron/core/lib/lunar');
-const { collectNewReminders } = require('../dist-electron/core/lib/reminders');
+const { MIGRATIONS } = require('../dist-electron/core/db/schema');
+const { verifyLedger } = require('./verify-ledger');
+const { deliverNewReminders } = require('../dist-electron/core/lib/reminders');
 
 async function runTests() {
   console.log('=== 开始全面验证“我的工作台”核心业务与数据可靠性 ===\n');
@@ -27,7 +29,7 @@ async function runTests() {
 
   // 检查数据表
   const tables = dbManager.query("SELECT name FROM sqlite_master WHERE type='table';").map(r => r.name);
-  ['tasks', 'code_logs', 'notes', 'family_members', 'user_profile', 'app_settings', 'schema_migrations', 'ai_providers', 'anniversary_reminders'].forEach(tbl => {
+  ['tasks', 'code_logs', 'notes', 'family_members', 'user_profile', 'app_settings', 'schema_migrations', 'ai_providers', 'anniversary_reminders', 'finance_accounts', 'finance_transactions', 'finance_budgets', 'finance_categories'].forEach(tbl => {
     assert(tables.includes(tbl), `必须包含数据表: ${tbl}`);
   });
   console.log('✓ 数据表及迁移验证通过');
@@ -145,6 +147,12 @@ async function runTests() {
   assert.strictEqual(calcMidAutumn.shengxiao, '马', '1990年出生生肖属相必须为马');
   assert.strictEqual(calcMidAutumn.ganzhi, '庚午', '1990年干支必须为庚午');
   assert(calcMidAutumn.festival && calcMidAutumn.festival.includes('中秋节'), '农历八月十五必须识别传统节日中秋节');
+  const laba = calculateNextAnniversary({calendar_type:'lunar', month:12, day:8, birth_year:2000, repeat_yearly:1}, new Date(2026,0,20));
+  assert.deepStrictEqual([laba.next_date,laba.days_remaining,laba.upcoming_age], ['2026-01-26',6,25]);
+  const newYearBirthday = calculateNextAnniversary({calendar_type:'solar',month:1,day:29,birth_year:2025},new Date(2026,0,2));
+  assert.equal(newYearBirthday.shengxiao,'蛇');
+  const once = calculateNextAnniversary({calendar_type:'solar',month:3,day:1,repeat_yearly:0,created_at:'2024-02-20'},new Date(2026,0,2));
+  assert.equal(once.next_date,'2024-03-01');
   console.log(`✓ 农历与生肖换算测试通过: 属相[${calcMidAutumn.shengxiao}](${calcMidAutumn.ganzhi}年), 节日[${calcMidAutumn.festival}], 下次庆祝[${calcMidAutumn.next_date}]`);
 
   // 5.5 农历遇小月(29天)无三十容错校准测试
@@ -159,6 +167,8 @@ async function runTests() {
   }, new Date('2026-01-01T00:00:00'));
   assert(calcLunarShortMonth.rule_note && calcLunarShortMonth.rule_note.includes('29天'), '农历小月应自动平滑校准至廿九并附带规则说明');
   console.log(`✓ 农历小月平滑校准测试通过: ${calcLunarShortMonth.rule_note}`);
+
+  await verifyLedger(dbManager, mockUserData);
 
   // 5. 验证数据备份与安全恢复 (包含 pre-restore 自动快照校验)
   console.log('\n【验证 5】数据完整备份、损坏校验与安全导入恢复验证...');
@@ -242,14 +252,20 @@ async function runTests() {
   console.log('✓ AI 控制台验证通过: 多供应商持久化、5小时额度倒计时与周配额计算全部正确！');
 
   console.log('\n【验证 8】旧版数据库升级与恢复兼容');
-  for (const version of [1, 2]) {
+  for (const version of MIGRATIONS.slice(0, -1).map(migration => migration.version)) {
     const directory = path.join(mockUserData, `schema-v${version}`);
     fs.mkdirSync(directory);
     const legacyPath = path.join(directory, 'workbench.db');
-    const legacy = new SQL.Database(fs.readFileSync(backupFile));
-    legacy.run('DROP TABLE anniversary_reminders;');
-    if (version === 1) legacy.run('DROP TABLE ai_providers;');
-    legacy.run('DELETE FROM schema_migrations WHERE version > ?;', [version]);
+    const legacy = new SQL.Database();
+    const source = new SQL.Database(fs.readFileSync(backupFile));
+    for (const migration of MIGRATIONS.filter(m => m.version <= version)) legacy.run(migration.sql);
+    for (const [table] of legacy.exec("SELECT name FROM sqlite_master WHERE type='table'")[0].values) {
+      const columns = legacy.exec(`PRAGMA table_info(${table})`)[0].values.map(c=>c[1]);
+      const where = table==='schema_migrations' ? ' WHERE version<='+version : '';
+      const rows = source.exec(`SELECT ${columns.join(',')} FROM ${table}${where}`)[0]?.values ?? [];
+      for (const row of rows) legacy.run(`INSERT INTO ${table} VALUES(${columns.map(()=>'?')})`,row);
+    }
+    source.close();
     legacy.run("INSERT INTO code_logs (id, project, change_date, purpose, content, created_at, updated_at) VALUES ('legacy_log', '工作台', '2026-11-19', '原有记录', '保留', '2026-11-19', '2026-11-19');");
     const legacyBytes = Buffer.from(legacy.export());
     legacy.close();
@@ -259,14 +275,15 @@ async function runTests() {
     process.env.USER_DATA_PATH = directory;
     const upgraded = new DatabaseManager();
     await upgraded.init();
-    assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, 3);
+    assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, MIGRATIONS.at(-1).version);
+    assert.strictEqual(upgraded.query('SELECT wallpaper_crop FROM app_settings;')[0].wallpaper_crop, '');
     assert.strictEqual(upgraded.query("SELECT content FROM code_logs WHERE id = 'legacy_log';")[0].content, '保留');
     assert.strictEqual(upgraded.query('SELECT title FROM tasks WHERE id = ?;', [testTaskId])[0].title, '重构数据同步与原子写入');
     const snapshots = path.join(directory, 'backups');
     const upgradeSnapshot = fs.readdirSync(snapshots).find(name => name.startsWith('workbench_pre_upgrade_'));
     assert(legacyBytes.equals(fs.readFileSync(path.join(snapshots, upgradeSnapshot))), '升级前快照必须与原文件一致');
     assert(upgraded.restoreBackup(legacyBackup).success, '可以恢复旧版备份并完成迁移');
-    assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, 3);
+    assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, MIGRATIONS.at(-1).version);
   }
   process.env.USER_DATA_PATH = mockUserData;
 
@@ -279,16 +296,27 @@ async function runTests() {
   const corruptPath = path.join(mockUserData, 'corrupt.db');
   fs.writeFileSync(corruptPath, 'invalid file');
   const original = fs.readFileSync(dbPath);
-  for (const candidate of [unrelatedPath, corruptPath]) {
+  const malformedLists = new SQL.Database(Uint8Array.from(original));
+  malformedLists.run("UPDATE tasks SET subtasks='[null]' WHERE id=?", [testTaskId]);
+  const brokenListFile=path.join(mockUserData,'broken-list.db');
+  fs.writeFileSync(brokenListFile,malformedLists.export());
+  malformedLists.close();
+  for (const candidate of [unrelatedPath, corruptPath, brokenListFile]) {
     assert(!dbManager.restoreBackup(candidate).success);
     assert(fs.readFileSync(dbPath).equals(original));
   }
   const rename = fs.renameSync;
+  const justOpened = new DatabaseManager();
+  await justOpened.init();
   fs.renameSync = (from, to) => {
     if (to === dbPath) throw new Error('simulated write failure');
     rename(from, to);
   };
   try {
+    for (let attempt=0; attempt<2; attempt++) {
+      assert.throws(()=>justOpened.run("UPDATE tasks SET title='不应保留' WHERE id=?",[testTaskId]), /simulated write failure/);
+      assert.equal(justOpened.query('SELECT title FROM tasks WHERE id=?',[testTaskId])[0].title,'重构数据同步与原子写入');
+    }
     assert.throws(() => dbManager.run("UPDATE tasks SET title = '错误写入' WHERE id = ?;", [testTaskId]), /simulated write failure/);
     assert(!dbManager.restoreBackup(backupFile).success);
     assert.strictEqual(dbManager.query('SELECT title FROM tasks WHERE id = ?;', [testTaskId])[0].title, '重构数据同步与原子写入');
@@ -311,16 +339,34 @@ async function runTests() {
   assert(dbManager.checkDailyAutoBackup(beforeMidnight));
   assert(dbManager.checkDailyAutoBackup(afterMidnight));
   assert(!dbManager.checkDailyAutoBackup(afterMidnight));
-  for (const date of ['2026-11-19', '2026-11-20']) {
-    assert(fs.existsSync(path.join(mockUserData, 'backups', `workbench_auto_backup_${date}.db`)));
+  for (const date of ['2026-11-19','2026-11-20']) {
+    assert(fs.existsSync(path.join(mockUserData,'backups',`workbench_auto_backup_${date}.db`)));
   }
+  const prune=dbManager.storage.pruneAutoBackups.bind(dbManager.storage);
+  const oldAuto=path.join(mockUserData,'backups','workbench_auto_backup_2026-11-18.db');
+  fs.copyFileSync(backupFile,oldAuto);
+  dbManager.run("UPDATE app_settings SET backup_retention_days=1 WHERE id='settings'");
+  dbManager.storage.pruneAutoBackups=()=>{throw Error('backup folder busy');};
+  assert.throws(()=>dbManager.checkDailyAutoBackup(afterMidnight),/backup folder busy/);
+  dbManager.storage.pruneAutoBackups=prune;
+  dbManager.checkDailyAutoBackup(afterMidnight);
+  assert(!fs.existsSync(oldAuto));
+  assert(!fs.existsSync(path.join(mockUserData,'backups','workbench_auto_backup_2026-11-19.db')));
+  assert(fs.existsSync(path.join(mockUserData,'backups','workbench_auto_backup_2026-11-20.db')));
   dbManager.run("INSERT INTO family_members (id, name, relationship, is_anniversary, month, day, remind_days, created_at, updated_at) VALUES ('verification_family', '测试纪念日', '本人', 1, 11, 20, '[1,0]', '2026-11-19', '2026-11-19');");
-  assert.deepStrictEqual(collectNewReminders(dbManager, beforeMidnight), ['1 天后 · 测试纪念日']);
-  assert.deepStrictEqual(collectNewReminders(dbManager, beforeMidnight), []);
-  assert.deepStrictEqual(collectNewReminders(dbManager, afterMidnight), ['今天 · 测试纪念日']);
+  const notified = async (db, at, accepted = true) => {
+    const messages = [];
+    await deliverNewReminders(db, list => { messages.push(...list); return accepted; }, at);
+    return messages;
+  };
+  const atOneDay = ['1 天后 · 测试纪念日'];
+  assert.deepStrictEqual(await notified(dbManager, beforeMidnight, false), atOneDay);
+  await assert.rejects(deliverNewReminders(dbManager, () => { throw Error('native notification failed'); }, beforeMidnight));
+  assert.deepStrictEqual(await Promise.all([notified(dbManager, beforeMidnight), notified(dbManager, beforeMidnight)]), [atOneDay, []]);
+  assert.deepStrictEqual(await notified(dbManager, afterMidnight), ['今天 · 测试纪念日']);
   const reopened = new DatabaseManager();
   await reopened.init();
-  assert.deepStrictEqual(collectNewReminders(reopened, afterMidnight), []);
+  assert.deepStrictEqual(await notified(reopened, afterMidnight), []);
 
   console.log('\n【验证 11】安装版首次复制旧库及备份，重启保留安装目录数据');
   const portableData = path.join(mockUserData, 'portable-profile');
@@ -356,7 +402,7 @@ async function runTests() {
   assert(!fs.existsSync(path.join(invalidDestination, 'workbench.db')));
   process.env.USER_DATA_PATH = mockUserData;
 
-  console.log('\n全部 11 项验证通过。');
+  console.log('\n原有 11 组回归与新增记账、外观验证全部通过。');
 }
 
 runTests().catch(err => {

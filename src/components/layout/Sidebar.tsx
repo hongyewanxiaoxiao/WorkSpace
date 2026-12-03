@@ -1,11 +1,13 @@
-import React from 'react';
-import { Bot, CalendarHeart, ClipboardList, LayoutGrid, NotebookPen, PanelTop, Settings, UserRound } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { PanelLeftClose, PanelLeftOpen, Bot, CalendarHeart, ClipboardList, LayoutGrid, NotebookPen, Wallet, Settings, UserRound } from 'lucide-react';
+import { useAppearance, useMedia } from '../../appearance/Appearance';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 
 const navigation = [
   { id: 'dashboard', label: '今日总览', icon: LayoutGrid },
   { id: 'tasks', label: '任务与项目', icon: ClipboardList },
   { id: 'notes', label: '随手记', icon: NotebookPen },
+  { id: 'ledger', label: '记账本', icon: Wallet },
   { id: 'family', label: '家人与纪念日', icon: CalendarHeart },
   { id: 'ai-console', label: 'AI 控制台', icon: Bot },
   { id: 'profile', label: '个人资料', icon: UserRound },
@@ -14,20 +16,30 @@ const navigation = [
 
 export const Sidebar: React.FC = () => {
   const { currentTab, setCurrentTab, tasks, today, userProfile, ready } = useWorkbench();
-  const pending = tasks.filter(task =>
+  const { options: { sidebar_mode: mode }, change } = useAppearance();
+  const narrow = useMedia('(max-width: 1080px)');
+  const compact = mode === 'compact' || (mode === 'auto' && narrow);
+  const toggleLabel = compact ? '展开导航' : '收起导航';
+  const pending = useMemo(() => tasks.filter(task =>
     !task.is_deleted && !task.is_archived && task.status !== 'completed' && task.plan_date && task.plan_date <= today,
-  ).length;
+  ).length, [tasks, today]);
   const nickname = userProfile?.nickname || '工作台主人';
 
   return (
-    <aside className="app-sidebar">
+    <aside className="app-sidebar" data-compact={compact}>
       <div className="app-brand">
-        <div className="app-brand-icon" aria-hidden="true"><PanelTop size={22} strokeWidth={1.8} /></div>
+        <div className="app-brand-icon" aria-hidden="true"><img src="./icon.svg" alt="" width="42" height="42" /></div>
         <h1>我的工作台</h1>
+        <button className="collapse-nav" type="button" aria-expanded={!compact} aria-controls="workbench-nav"
+          aria-label={toggleLabel} title={toggleLabel} disabled={!ready}
+          onClick={() => change({ sidebar_mode: compact ? 'expanded' : 'compact' })}>
+          <PanelLeftClose size={17} className="collapse-nav-close" aria-hidden="true" />
+          <PanelLeftOpen size={17} className="collapse-nav-open" aria-hidden="true" />
+        </button>
       </div>
-      <nav aria-label="工作台导航">
+      <nav id="workbench-nav" data-tabs="vertical" aria-label="工作台导航">
         {navigation.map(({ id, label, icon: Icon }) => (
-          <button key={id} type="button" className="nav-button" disabled={!ready}
+          <button key={id} type="button" className="nav-button" title={label} aria-label={label} disabled={!ready}
             aria-current={currentTab === id ? 'page' : undefined} onClick={() => void setCurrentTab(id)}>
             <Icon size={19} strokeWidth={1.8} />
             <span>{label}</span>

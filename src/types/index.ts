@@ -1,8 +1,10 @@
+import { pageIds, type Appearance } from '../../core/appearance';
+export { pageIds };
+
 export type Priority = 'low' | 'medium' | 'high' | 'urgent';
 export type TaskStatus = 'todo' | 'in_progress' | 'completed';
-export const pageIds = ['dashboard', 'tasks', 'notes', 'family', 'ai-console', 'profile', 'settings'] as const;
 export type PageId = typeof pageIds[number];
-export type RecordPage = 'tasks' | 'notes' | 'family' | 'ai-console';
+export type RecordPage = 'tasks' | 'notes' | 'family' | 'ai-console' | 'ledger';
 
 export interface SubTask {
   id: string;
@@ -55,7 +57,7 @@ export interface FamilyMember {
   birth_year?: number | null;
   is_leap_month: number;
   repeat_yearly: number;
-  remind_days: number[];
+  remind_days: number[] | null;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -97,15 +99,18 @@ export interface UserProfile {
   updated_at: string;
 }
 
-export interface AppSettings {
+export interface AppSettings extends Appearance {
   id: string;
   theme: 'light' | 'dark' | 'system';
   font_size: 'small' | 'medium' | 'large';
-  accent_color: 'blue' | 'green' | 'teal';
+  accent_color: 'blue' | 'green' | 'teal' | 'violet' | 'rose' | 'amber';
   default_page: string;
+  sidebar_mode: 'auto' | 'expanded' | 'compact';
   minimize_to_tray: boolean;
   close_to_tray: boolean;
   launch_at_startup: boolean;
+  startup_silent_to_tray: boolean;
+  finance_private: boolean;
   notify_system: boolean;
   notify_lead_days: number[];
   auto_backup: boolean;
@@ -149,7 +154,7 @@ export interface AIProvider {
 
 export interface GlobalSearchResult {
   id: string;
-  type: 'task' | 'note' | 'family' | 'ai';
+  type: 'task' | 'note' | 'family' | 'ai' | 'account' | 'transaction';
   title: string;
   subtitle: string;
   content: string;

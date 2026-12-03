@@ -1,4 +1,7 @@
 !ifndef BUILD_UNINSTALLER
+  !if "$%WORKBENCH_NSIS_INTERMEDIATE%" != ""
+    !system '"$%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "${PROJECT_DIR}\scripts\release-nsis-bootstrap.ps1" "$%WORKBENCH_NSIS_INTERMEDIATE%"' = 0
+  !endif
   !include nsDialogs.nsh
 
   !macro customPageAfterChangeDir
@@ -107,6 +110,14 @@
     Abort
   ${EndIf}
 
+  ; Leave a different installation's login entry intact.
+  ${IfNot} ${isUpdated}
+    ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MyWorkbench"
+    ${If} $R1 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --autostart'
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MyWorkbench"
+    ${EndIf}
+  ${EndIf}
+
   ; Remove the packaged runtime and leave the installation's data directory in place.
   Delete "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
@@ -134,6 +145,7 @@
   Delete "$INSTDIR\vk_swiftshader_icd.json"
   Delete "$INSTDIR\vk_swiftshader.dll"
   Delete "$INSTDIR\vulkan-1.dll"
+  Delete "$INSTDIR\uninstallerIcon.ico"
   Delete "$INSTDIR\${UNINSTALL_FILENAME}"
   Delete "$INSTDIR\.workbench-installed"
   RMDir "$INSTDIR"

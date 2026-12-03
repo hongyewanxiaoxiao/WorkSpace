@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ExternalLink, Globe, Key, Plus, Save, Trash2, UserRound } from 'lucide-react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { UserProfile } from '../types';
@@ -10,10 +10,9 @@ const empty: Omit<UserProfile, 'id' | 'updated_at'> = {
 
 export function ProfilePage() {
   const { userProfile, refreshProfile, showToast } = useWorkbench();
-  const [form, setForm] = useState<Omit<UserProfile, 'id' | 'updated_at'>>(() => userProfile ?? empty);
+  const [draft, setForm] = useState<typeof empty | null>(null);
+  const form = draft ?? userProfile ?? empty;
   const [saving, setSaving] = useState(false);
-
-  useEffect(() => { if (userProfile) setForm(userProfile); }, [userProfile]);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -25,8 +24,10 @@ export function ProfilePage() {
         links: form.links.map(link => ({ label: link.label.trim(), url: link.url.trim() })).filter(link => link.label || link.url),
         custom_fields: form.custom_fields.filter(item => item.key.trim() || item.value.trim()),
       });
-      await refreshProfile();
-      showToast('个人资料已保存');
+      if (await refreshProfile()) {
+        setForm(current => current === form ? null : current);
+        showToast('个人资料已保存');
+      }
     } catch (error) {
       showToast(`保存失败：${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {

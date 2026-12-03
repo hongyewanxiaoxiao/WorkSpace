@@ -1,16 +1,22 @@
+import { chooseWallpaper, copyWallpaperDraft, discardWallpaper } from '../wallpaper';
 import { BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron';
-import { registerHandlers } from '../../core/handlers';
+import { registerHandlers, type DesktopChange } from '../../core/handlers';
 import { DatabaseManager } from '../db/database';
 
-export function registerIpcHandlers(db: DatabaseManager, onSettingsChange: () => void): void {
+export function registerIpcHandlers(db: DatabaseManager, onDesktopChange: (change: DesktopChange) => void, configureStartup: (enabled: boolean) => Promise<void>): void {
   registerHandlers(db, (channel, handler) => {
     ipcMain.handle(channel, (_event, ...args) => handler(...args));
   }, {
+    chooseWallpaper: preview => chooseWallpaper(db.getDataDir(), preview),
+    copyWallpaperDraft: name => copyWallpaperDraft(db.getDataDir(), name),
+    discardWallpaper: name => discardWallpaper(db.getDataDir(), name),
+    configureStartup,
     chooseExport: async defaultPath => {
+      const bundle = defaultPath.endsWith('.workbench.zip');
       const { canceled, filePath } = await dialog.showSaveDialog({
-        title: '导出数据库完整备份',
+        title: bundle ? '导出完整备份' : '导出数据库',
         defaultPath,
-        filters: [
+        filters: bundle ? [{name:'工作台完整备份',extensions:['workbench.zip']}] : [
           { name: 'SQLite 数据库备份 (*.db)', extensions: ['db'] },
           { name: '所有文件 (*.*)', extensions: ['*'] },
         ],
@@ -19,9 +25,9 @@ export function registerIpcHandlers(db: DatabaseManager, onSettingsChange: () =>
     },
     chooseImport: async () => {
       const { canceled, filePaths } = await dialog.showOpenDialog({
-        title: '选择要恢复的数据库备份文件',
+        title: '选择要恢复的工作台备份',
         filters: [
-          { name: 'SQLite 数据库文件 (*.db;*.sqlite)', extensions: ['db', 'sqlite'] },
+          { name: '工作台备份', extensions: ['zip','db','sqlite'] },
           { name: '所有文件 (*.*)', extensions: ['*'] },
         ],
         properties: ['openFile'],
@@ -50,5 +56,5 @@ export function registerIpcHandlers(db: DatabaseManager, onSettingsChange: () =>
       return true;
     },
     openExternal: url => shell.openExternal(url),
-  }, onSettingsChange);
+  }, onDesktopChange);
 }

@@ -1,3 +1,5 @@
+import { Picker } from '../components/common/Picker';
+import { Checkbox, Checkmark } from '../components/common/Checkbox';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { Task, Priority, TaskStatus, SubTask } from '../types';
@@ -6,7 +8,6 @@ import {
   Search,
   Filter,
   CheckCircle2,
-  Circle,
   Clock,
   Trash2,
   RotateCcw,
@@ -14,7 +15,6 @@ import {
   Folder,
   Calendar,
   AlertCircle,
-  CheckSquare,
   Edit2,
   X,
   Archive,
@@ -22,15 +22,20 @@ import {
 import { PriorityBadge } from '../components/common/Badge';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Dialog } from '../components/common/Dialog';
+import { Disclosure } from '../components/common/Disclosure';
 import { EmptyState } from '../components/common/EmptyState';
 
+type TaskTab = 'all' | 'today' | 'in_progress' | 'overdue' | 'completed' | 'archived' | 'trash';
+const baseCategories = ['工作', '代码', '学习', '生活'];
+const scopeFor = (tab: TaskTab) => tab === 'trash' || tab === 'archived' ? tab : 'active';
+
 export const TasksPage: React.FC = () => {
-  const { tasks, refreshTasks, showToast, today: todayStr, recordTarget, consumeRecordTarget } = useWorkbench();
+  const { notes, openRecord, tasks, refreshTasks, showToast, today: todayStr, recordTarget, consumeRecordTarget } = useWorkbench();
 
   // Tab: all, today, in_progress, overdue, completed, trash
-  const [activeTab, setActiveTab] = useState<'all' | 'today' | 'in_progress' | 'overdue' | 'completed' | 'trash'>('all');
-  const [selectedCategory, setSelectedCategory] = useState<string>('全部');
-  const [selectedProject, setSelectedProject] = useState<string>('全部');
+  const [activeTab, setActiveTab] = useState<TaskTab>('all');
+  const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedProject, setSelectedProject] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modal State
@@ -56,23 +61,11 @@ export const TasksPage: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
-  // Extract unique projects and categories
-  const allProjects = useMemo(() => {
-    const set = new Set<string>();
-    tasks.forEach((t) => {
-      if (t.project && !t.is_deleted && !t.is_archived) set.add(t.project);
-    });
-    return Array.from(set);
-  }, [tasks]);
-
-  const allCategories = useMemo(() => {
-    const base = ['工作', '代码', '学习', '生活'];
-    const set = new Set(base);
-    tasks.forEach((t) => {
-      if (t.category && !t.is_deleted && !t.is_archived) set.add(t.category);
-    });
-    return Array.from(set);
-  }, [tasks]);
+  const scope = scopeFor(activeTab);
+  const scopedTasks = useMemo(() => tasks.filter(t => scope === 'trash' ? t.is_deleted :
+    !t.is_deleted && Boolean(t.is_archived) === (scope === 'archived')), [tasks, scope]);
+  const allProjects = useMemo(() => [...new Set(scopedTasks.map(t => t.project).filter((p): p is string => !!p))], [scopedTasks]);
+  const allCategories = useMemo(() => [...new Set([...baseCategories, ...scopedTasks.map(t => t.category).filter(Boolean)])], [scopedTasks]);
 
   // Date group label helper
   const getDateGroupLabel = (dateStr: string | null | undefined, today: string): string => {
@@ -82,8 +75,7 @@ export const TasksPage: React.FC = () => {
     const weekday = weekdays[d.getDay()] || '';
 
     const todayD = new Date(today + 'T00:00:00');
-    const targetD = new Date(dateStr + 'T00:00:00');
-    const diffDays = Math.round((targetD.getTime() - todayD.getTime()) / (1000 * 3600 * 24));
+    const diffDays = Math.round((d.getTime() - todayD.getTime()) / (1000 * 3600 * 24));
 
     if (diffDays === 0) return `今天 · ${dateStr} (${weekday})`;
     if (diffDays === 1) return `明天 · ${dateStr} (${weekday})`;
@@ -95,37 +87,16 @@ export const TasksPage: React.FC = () => {
 
   // Filter & Sort tasks
   const filteredTasks = useMemo(() => {
-    const list = tasks.filter((t) => {
-      // Trash tab
-      if (activeTab === 'trash') {
-        if (!t.is_deleted) return false;
-      } else {
-        if (t.is_deleted || t.is_archived) return false;
-
-        if (activeTab === 'today') {
-          if (t.status === 'completed' || t.plan_date !== todayStr) return false;
-        } else if (activeTab === 'in_progress') {
-          if (t.status !== 'in_progress') return false;
-        } else if (activeTab === 'overdue') {
-          if (t.status === 'completed' || !t.plan_date || t.plan_date >= todayStr) return false;
-        } else if (activeTab === 'completed') {
-          if (t.status !== 'completed') return false;
-        }
-      }
-
-      // Category filter
-      if (selectedCategory !== '全部' && t.category !== selectedCategory) {
-        return false;
-      }
-
-      // Project filter
-      if (selectedProject !== '全部' && t.project !== selectedProject) {
-        return false;
-      }
-
+    const term = searchQuery.trim().toLowerCase();
+    const list = scopedTasks.filter((t) => {
+      if (activeTab === 'today' && (t.status === 'completed' || t.plan_date !== todayStr)) return false;
+      if (activeTab === 'in_progress' && t.status !== 'in_progress') return false;
+      if (activeTab === 'overdue' && (t.status === 'completed' || !t.plan_date || t.plan_date >= todayStr)) return false;
+      if (activeTab === 'completed' && t.status !== 'completed') return false;
+      if (selectedCategory && t.category !== selectedCategory) return false;
+      if (selectedProject && t.project !== selectedProject) return false;
       // Search query
-      if (searchQuery.trim()) {
-        const term = searchQuery.toLowerCase();
+      if (term) {
         const matchTitle = t.title.toLowerCase().includes(term);
         const matchDesc = (t.description || '').toLowerCase().includes(term);
         const matchTags = (t.tags || []).some((tag) => tag.toLowerCase().includes(term));
@@ -183,7 +154,7 @@ export const TasksPage: React.FC = () => {
     });
 
     return list;
-  }, [tasks, activeTab, selectedCategory, selectedProject, searchQuery, todayStr]);
+  }, [scopedTasks, activeTab, selectedCategory, selectedProject, searchQuery, todayStr]);
 
   // Open modal for Create
   const handleOpenCreate = () => {
@@ -208,8 +179,8 @@ export const TasksPage: React.FC = () => {
     setEditingTask(task);
     setFormTitle(task.title);
     setFormDesc(task.description || '');
-    setFormCategory(['工作', '代码', '学习', '生活'].includes(task.category) ? task.category : '自定义');
-    setCustomCategory(['工作', '代码', '学习', '生活'].includes(task.category) ? '' : task.category);
+    setFormCategory(baseCategories.includes(task.category) ? task.category : '自定义');
+    setCustomCategory(baseCategories.includes(task.category) ? '' : task.category);
     setFormProject(task.project || '');
     setFormPriority(task.priority);
     setFormStatus(task.status);
@@ -225,9 +196,9 @@ export const TasksPage: React.FC = () => {
     if (recordTarget?.page !== 'tasks') return;
     const hit = tasks.find(item => item.id === recordTarget.id && !item.is_deleted);
     if (hit) {
-      setActiveTab('all');
-      setSelectedCategory('全部');
-      setSelectedProject('全部');
+      setActiveTab(hit.is_archived ? 'archived' : 'all');
+      setSelectedCategory('');
+      setSelectedProject('');
       setSearchQuery('');
       handleOpenEdit(hit);
     } else {
@@ -235,6 +206,15 @@ export const TasksPage: React.FC = () => {
     }
     consumeRecordTarget(recordTarget);
   }, [recordTarget, tasks, consumeRecordTarget, showToast]);
+
+  const sourceNote = editingTask?.source_note_id && notes.find(note => note.id === editingTask.source_note_id);
+  const archive = async (task: Task) => {
+    try {
+      await window.electronAPI.tasks.update(task.id,{is_archived: task.is_archived ? 0 : 1});
+      await refreshTasks();
+      showToast(task.is_archived ? '已移回任务列表' : '任务已归档');
+    } catch (error) { showToast(String(error),'error'); }
+  };
 
   // Toggle task completion
   const handleToggleTaskStatus = async (task: Task) => {
@@ -275,7 +255,7 @@ export const TasksPage: React.FC = () => {
   const handleAddSubtask = () => {
     if (!newSubtaskInput.trim()) return;
     const newSub: SubTask = {
-      id: `st_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      id: crypto.randomUUID(),
       title: newSubtaskInput.trim(),
       completed: false,
     };
@@ -382,15 +362,21 @@ export const TasksPage: React.FC = () => {
 
   // Counts for tabs
   const tabCounts = useMemo(() => {
-    const nonDeleted = tasks.filter((t) => !t.is_deleted && !t.is_archived);
-    return {
-      all: nonDeleted.length,
-      today: nonDeleted.filter((t) => t.status !== "completed" && t.plan_date === todayStr).length,
-      in_progress: nonDeleted.filter((t) => t.status === 'in_progress').length,
-      overdue: nonDeleted.filter((t) => t.status !== 'completed' && t.plan_date && t.plan_date < todayStr).length,
-      completed: nonDeleted.filter((t) => t.status === 'completed').length,
-      trash: tasks.filter((t) => t.is_deleted).length,
-    };
+    const counts = { all: 0, today: 0, in_progress: 0, overdue: 0, completed: 0, archived: 0, trash: 0 };
+    for (const task of tasks) {
+      if (task.is_deleted) counts.trash++;
+      else if (task.is_archived) counts.archived++;
+      else {
+        counts.all++;
+        if (task.status === 'completed') counts.completed++;
+        else {
+          if (task.status === 'in_progress') counts.in_progress++;
+          if (task.plan_date === todayStr) counts.today++;
+          if (task.plan_date && task.plan_date < todayStr) counts.overdue++;
+        }
+      }
+    }
+    return counts;
   }, [tasks, todayStr]);
 
   return (
@@ -405,34 +391,39 @@ export const TasksPage: React.FC = () => {
       {/* Tabs & Filters */}
       <div className="surface p-3.5 space-y-3">
         {/* Navigation Tabs */}
-        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-100 pb-3">
-          <div className="flex flex-wrap items-center gap-1 text-xs">
+        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-rule pb-3">
+          <div data-tabs className="flex flex-wrap items-center gap-1 text-xs">
             {[
               { id: 'all', label: '全部任务', count: tabCounts.all },
               { id: 'today', label: '今日待办', count: tabCounts.today },
               { id: 'in_progress', label: '进行中', count: tabCounts.in_progress },
               { id: 'overdue', label: '遗留待处理', count: tabCounts.overdue, highlight: tabCounts.overdue > 0 },
               { id: 'completed', label: '已完成回顾', count: tabCounts.completed },
+              { id: 'archived', label: '已归档', count: tabCounts.archived },
               { id: 'trash', label: '回收站', count: tabCounts.trash },
             ].map((tab) => (
               <button
                 key={tab.id}
                 aria-pressed={activeTab === tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
+                onClick={() => {
+                  const next = tab.id as TaskTab;
+                  if (scopeFor(next) !== scope) { setSelectedCategory(''); setSelectedProject(''); }
+                  setActiveTab(next);
+                }}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                   activeTab === tab.id
-                    ? 'bg-blue-50 text-blue-700 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-50'
+                    ? 'bg-action-soft text-action-ink font-semibold'
+                    : 'text-secondary hover:bg-wash'
                 }`}
               >
                 <span>{tab.label}</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                  className={`text-xs px-1.5 py-0.2 rounded-full font-bold ${
                     tab.highlight
-                      ? 'bg-amber-100 text-amber-800'
+                      ? 'bg-warning-soft text-warning-ink'
                       : activeTab === tab.id
-                      ? 'bg-blue-200/60 text-blue-800'
-                      : 'bg-slate-100 text-slate-500'
+                      ? 'bg-action-soft text-action-ink'
+                      : 'bg-wash text-secondary'
                   }`}
                 >
                   {tab.count}
@@ -444,7 +435,7 @@ export const TasksPage: React.FC = () => {
           {activeTab === 'trash' && tabCounts.trash > 0 && (
             <button
               onClick={() => setConfirmEmptyTrash(true)}
-              className="px-3 py-1 text-xs text-rose-600 hover:bg-rose-50 rounded-lg font-medium transition-colors border border-rose-200"
+              className="px-3 py-1 text-xs text-danger-ink hover:bg-danger-soft rounded-lg font-medium transition-colors border border-danger-line"
             >
               清空回收站
             </button>
@@ -455,18 +446,19 @@ export const TasksPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row items-center gap-2.5">
           {/* Search Input */}
           <div className="relative flex-1 w-full">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-secondary absolute left-3 top-2.5" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索任务标题、描述、标签或项目..."
-              className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              className="w-full bg-wash border border-stroke rounded-lg pl-9 pr-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                aria-label="清除任务搜索"
+                className="absolute right-2.5 top-2 text-secondary hover:text-secondary"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -475,36 +467,36 @@ export const TasksPage: React.FC = () => {
 
           {/* Category Filter */}
           <div className="flex items-center gap-1.5 w-full sm:w-auto">
-            <span className="text-xs text-slate-400 shrink-0">分类:</span>
-            <select
+            <span className="text-xs text-secondary shrink-0">分类:</span>
+            <Picker searchable aria-label="筛选任务分类"
               value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              onValueChange={value => setSelectedCategory(value)}
+              className="bg-wash border border-stroke rounded-lg px-2.5 py-1.5 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
             >
-              <option value="全部">全部分类</option>
+              <option value="">全部分类</option>
               {allCategories.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
               ))}
-            </select>
+            </Picker>
           </div>
 
           {/* Project Filter */}
           <div className="flex items-center gap-1.5 w-full sm:w-auto">
-            <span className="text-xs text-slate-400 shrink-0">项目:</span>
-            <select
+            <span className="text-xs text-secondary shrink-0">项目:</span>
+            <Picker searchable aria-label="筛选项目"
               value={selectedProject}
-              onChange={(e) => setSelectedProject(e.target.value)}
-              className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              onValueChange={value => setSelectedProject(value)}
+              className="bg-wash border border-stroke rounded-lg px-2.5 py-1.5 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
             >
-              <option value="全部">全部项目</option>
+              <option value="">全部项目</option>
               {allProjects.map((p) => (
                 <option key={p} value={p}>
                   {p}
                 </option>
               ))}
-            </select>
+            </Picker>
           </div>
         </div>
       </div>
@@ -536,14 +528,13 @@ export const TasksPage: React.FC = () => {
 
             // Divider before completed tasks
             const showCompletedDivider = activeTab !== 'completed' && activeTab !== 'trash' && isCompleted && (!prevTask || !prevCompleted);
-            const completedCount = filteredTasks.filter((t) => t.status === 'completed').length;
 
             return (
               <React.Fragment key={task.id}>
                 {showDateHeader && (
                   <div className="pt-2 pb-0.5 flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5 bg-slate-100/90 border border-slate-200/60 px-2.5 py-1 rounded-lg shadow-2xs">
-                      <Calendar className="w-3.5 h-3.5 text-blue-600" />
+                    <span className="text-xs font-bold text-ink flex items-center gap-1.5 bg-wash border border-stroke px-2.5 py-1 rounded-lg shadow-2xs">
+                      <Calendar className="w-3.5 h-3.5 text-action-ink" />
                       <span>{getDateGroupLabel(task.plan_date, todayStr)}</span>
                     </span>
                   </div>
@@ -551,22 +542,22 @@ export const TasksPage: React.FC = () => {
 
                 {showCompletedDivider && (
                   <div className="pt-4 pb-2 flex items-center gap-3">
-                    <div className="h-px bg-slate-200/90 flex-1" />
-                    <span className="flex items-center gap-1.5 px-3 py-1 bg-slate-100 rounded-full text-slate-500 font-semibold text-xs shadow-2xs">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>已完成任务 ({completedCount}) · 自动沉底</span>
+                    <div className="h-px bg-raised flex-1" />
+                    <span className="flex items-center gap-1.5 px-3 py-1 bg-wash rounded-full text-secondary font-semibold text-xs shadow-2xs">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-success-ink" />
+                      <span>已完成任务 ({filteredTasks.length - index}) · 自动沉底</span>
                     </span>
-                    <div className="h-px bg-slate-200/90 flex-1" />
+                    <div className="h-px bg-raised flex-1" />
                   </div>
                 )}
 
                 <div
-                  className={`bg-white rounded-xl border p-4 shadow-sm transition-all ${
+                  className={`bg-pane rounded-xl border p-4 shadow-sm transition-colors ${
                     isCompleted
-                      ? 'border-slate-200 bg-slate-50/50 opacity-75'
+                      ? 'border-stroke bg-wash opacity-75'
                       : isOverdue
-                      ? 'border-amber-200 hover:border-amber-300'
-                      : 'border-slate-200/80 hover:border-slate-300'
+                      ? 'border-warning-line hover:border-warning-line'
+                      : 'border-stroke hover:border-stroke'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -575,14 +566,12 @@ export const TasksPage: React.FC = () => {
                       {activeTab !== 'trash' && (
                         <button
                           type="button"
+                          aria-label={`${isCompleted ? '取消完成' : '完成'} ${task.title}`}
+                          aria-pressed={isCompleted}
                           onClick={() => handleToggleTaskStatus(task)}
-                          className="mt-0.5 text-slate-400 hover:text-blue-600 transition-colors shrink-0"
+                          className="task-status-control mt-0.5 shrink-0"
                         >
-                          {isCompleted ? (
-                            <CheckCircle2 className="w-5 h-5 text-emerald-500 fill-emerald-50" />
-                          ) : (
-                            <Circle className="w-5 h-5" />
-                          )}
+                          <Checkmark />
                         </button>
                       )}
 
@@ -590,7 +579,7 @@ export const TasksPage: React.FC = () => {
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3
                             className={`text-sm font-semibold truncate ${
-                              isCompleted ? 'line-through text-slate-400' : 'text-slate-800'
+                              isCompleted ? 'line-through text-secondary' : 'text-ink'
                             }`}
                           >
                             {task.title}
@@ -598,19 +587,19 @@ export const TasksPage: React.FC = () => {
 
                           <PriorityBadge priority={task.priority} />
 
-                          <span className="text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
+                          <span className="text-xs font-medium text-secondary bg-wash px-2 py-0.5 rounded">
                             {task.category}
                           </span>
 
                           {task.project && (
-                            <span className="text-[11px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100 flex items-center gap-1">
+                            <span className="text-xs font-semibold text-action-ink bg-action-soft px-2 py-0.5 rounded border border-action-line flex items-center gap-1">
                               <Folder className="w-3 h-3" />
                               {task.project}
                             </span>
                           )}
 
                           {isOverdue && (
-                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded flex items-center gap-1">
+                            <span className="text-xs font-bold text-warning-ink bg-warning-soft px-1.5 py-0.5 rounded flex items-center gap-1">
                               <AlertCircle className="w-3 h-3" />
                               遗留待处理
                             </span>
@@ -618,46 +607,47 @@ export const TasksPage: React.FC = () => {
                         </div>
 
                         {task.description && (
-                          <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                          <p className="text-xs text-secondary mt-1.5 leading-relaxed">
                             {task.description}
                           </p>
                         )}
 
                         {/* Dates and Tags */}
-                        <div className="mt-2.5 flex items-center gap-3 text-[11px] text-slate-400 flex-wrap">
+                        <div className="mt-2.5 flex items-center gap-3 text-xs text-secondary flex-wrap">
                           {/* Quick Interactive plan_date input & display */}
                           <div
-                            className="flex items-center gap-1.5 bg-slate-100/90 hover:bg-blue-50 border border-slate-200/70 hover:border-blue-300 px-2 py-0.5 rounded-md transition-all group/date cursor-pointer"
+                            className="flex items-center gap-1.5 bg-wash hover:bg-action-soft border border-stroke hover:border-action-line px-2 py-0.5 rounded-md transition-colors group/date cursor-pointer"
                             title="点击可直接快捷修改计划日期，相同日期的任务会自动排在一起"
                           >
-                            <Calendar className="w-3 h-3 text-slate-400 group-hover/date:text-blue-500" />
-                            <span className="text-slate-500 group-hover/date:text-blue-700 font-medium">计划:</span>
+                            <Calendar className="w-3 h-3 text-secondary group-hover/date:text-action-ink" />
+                            <span className="text-secondary group-hover/date:text-action-ink font-medium">计划:</span>
                             <input
                               type="date"
                               value={task.plan_date || ''}
+                              aria-label={`${task.title} 的计划日期`}
                               onChange={(e) => handleQuickUpdateDate(task.id, e.target.value)}
-                              className="bg-transparent border-0 p-0 text-[11px] text-slate-700 font-medium group-hover/date:text-blue-700 focus:outline-none cursor-pointer"
+                              className="bg-transparent border-0 p-0 text-xs text-ink font-medium group-hover/date:text-action-ink focus:outline-none cursor-pointer"
                             />
                           </div>
 
                         {task.due_date && (
-                          <span className="flex items-center gap-1 text-slate-500">
+                          <span className="flex items-center gap-1 text-secondary">
                             <Clock className="w-3 h-3" />
                             截止: {task.due_date}
                           </span>
                         )}
 
                         {task.completed_at && (
-                          <span className="text-emerald-600 font-medium">
+                          <span className="text-success-ink font-medium">
                             完成于: {new Date(task.completed_at).toLocaleString("zh-CN")}
                           </span>
                         )}
 
                         {task.tags && task.tags.length > 0 && (
                           <div className="flex items-center gap-1">
-                            <Tag className="w-3 h-3 text-slate-300" />
+                            <Tag className="w-3 h-3 text-secondary" />
                             {task.tags.map((tag) => (
-                              <span key={tag} className="text-slate-500 bg-slate-100 px-1.5 py-0.2 rounded">
+                              <span key={tag} className="text-secondary bg-wash px-1.5 py-0.2 rounded">
                                 #{tag}
                               </span>
                             ))}
@@ -667,20 +657,20 @@ export const TasksPage: React.FC = () => {
 
                       {/* Subtasks checklist */}
                       {task.subtasks && task.subtasks.length > 0 && (
-                        <div className="mt-3 pt-2.5 border-t border-slate-100 space-y-1">
-                          <div className="text-[11px] font-semibold text-slate-400">
+                        <div className="mt-3 pt-2.5 border-t border-rule space-y-1">
+                          <div className="text-xs font-semibold text-secondary">
                             子任务进度 ({completedSubtasksCount}/{task.subtasks.length})
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                             {task.subtasks.map((st, i) => (
                               <div
                                 key={st.id || i}
-                                className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50/70 px-2 py-1 rounded"
+                                className="flex items-center gap-2 text-xs text-secondary bg-wash px-2 py-1 rounded"
                               >
-                                <span className={st.completed ? 'text-emerald-500' : 'text-slate-300'}>
+                                <span className={st.completed ? 'text-success-ink' : 'text-secondary'}>
                                   {st.completed ? '✓' : '○'}
                                 </span>
-                                <span className={`truncate ${st.completed ? 'line-through text-slate-400' : ''}`}>
+                                <span className={`truncate ${st.completed ? 'line-through text-secondary' : ''}`}>
                                   {st.title}
                                 </span>
                               </div>
@@ -695,17 +685,18 @@ export const TasksPage: React.FC = () => {
                   <div className="flex items-center gap-1 shrink-0">
                     {activeTab !== 'trash' ? (
                       <>
+                        <button type="button" className="icon-button" title={task.is_archived?'取消归档':'归档任务'} aria-label={task.is_archived?'取消归档':'归档任务'} onClick={()=>void archive(task)}><Archive size={16}/></button>
                         <button
                           title="编辑任务"
                           onClick={() => handleOpenEdit(task)}
-                          className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                          className="p-1.5 text-secondary hover:text-action-ink hover:bg-action-soft rounded-lg transition-colors"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
                           title="移入回收站"
                           onClick={() => handleDeleteTask(task.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -715,7 +706,7 @@ export const TasksPage: React.FC = () => {
                         <button
                           title="恢复任务"
                           onClick={() => handleRestoreTask(task.id)}
-                          className="px-2.5 py-1 text-xs text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg font-medium transition-colors flex items-center gap-1"
+                          className="px-2.5 py-1 text-xs text-action-ink bg-action-soft hover:bg-action-soft rounded-lg font-medium transition-colors flex items-center gap-1"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>恢复</span>
@@ -723,7 +714,7 @@ export const TasksPage: React.FC = () => {
                         <button
                           title="彻底删除"
                           onClick={() => setConfirmDeleteId(task.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -742,85 +733,94 @@ export const TasksPage: React.FC = () => {
       {modalOpen && (
         <Dialog title={editingTask ? '编辑任务' : '新建任务'} onClose={() => { if (!saving) setModalOpen(false); }} className="form-dialog">
             {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <h3 className="text-base font-bold text-slate-800">
+            <div className="px-6 py-4 border-b border-rule flex items-center justify-between bg-wash">
+              <h3 className="text-base font-bold text-ink">
                 {editingTask ? '编辑任务' : '新建任务'}
               </h3>
               <button
                 onClick={() => { if (!saving) setModalOpen(false); }}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+                aria-label="关闭任务编辑器"
+                className="p-1 text-secondary hover:text-secondary rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Body */}
-            <form onSubmit={handleSaveTask} className="p-6 overflow-y-auto space-y-4 flex-1">
+            {editingTask?.source_note_id && <div className="note-source">
+            {sourceNote && !sourceNote.is_deleted ? <button type="button" className="text-action" onClick={()=>void openRecord('notes',sourceNote.id)}>查看来源笔记 · {sourceNote.title || '无标题笔记'}</button>
+              : <span>来源笔记已删除</span>}
+          </div>}
+          <form onSubmit={handleSaveTask} className="p-6 overflow-y-auto space-y-4 flex-1">
               {/* Title */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  任务标题 <span className="text-rose-500">*</span>
+                <label htmlFor="task-title" className="block text-xs font-semibold text-ink mb-1">
+                  任务标题 <span className="text-danger-ink">*</span>
                 </label>
-                <input
+                <input id="task-title"
                   type="text"
                   required
                   value={formTitle}
+                  aria-label="任务标题"
+                  data-initial-focus
                   onChange={(e) => setFormTitle(e.target.value)}
                   placeholder="例如：重构客户数据导出服务并补充单测"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  className="w-full bg-wash border border-stroke rounded-lg px-3.5 py-2 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line"
                 />
               </div>
 
               {/* Description */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="task-description" className="block text-xs font-semibold text-ink mb-1">
                   详细说明 (可选)
                 </label>
-                <textarea
+                <textarea id="task-description"
                   rows={3}
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
                   placeholder="补充背景、关键步骤或预期验收指标..."
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 resize-none"
+                  className="w-full bg-wash border border-stroke rounded-lg px-3.5 py-2 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line resize-none"
                 />
               </div>
 
               {/* Category & Project */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">分类</label>
-                  <div className="flex gap-2">
-                    <select
-                      value={formCategory}
-                      onChange={(e) => setFormCategory(e.target.value)}
-                      className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 flex-1"
-                    >
-                      <option value="工作">工作</option>
-                      <option value="代码">代码</option>
-                      <option value="学习">学习</option>
-                      <option value="生活">生活</option>
-                      <option value="自定义">自定义...</option>
-                    </select>
-                    {formCategory === '自定义' && (
+                  <label className="block text-xs font-semibold text-ink mb-1">分类</label>
+                  <Picker aria-label="任务分类"
+                    value={formCategory}
+                    onValueChange={setFormCategory}
+                    className="bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line w-full"
+                  >
+                    <option value="工作">工作</option>
+                    <option value="代码">代码</option>
+                    <option value="学习">学习</option>
+                    <option value="生活">生活</option>
+                    <option value="自定义">自定义...</option>
+                  </Picker>
+                  <Disclosure open={formCategory === '自定义'}>
+                    <div className="pt-2">
                       <input
                         type="text"
+                        aria-label="分类名称"
                         placeholder="分类名称"
                         value={customCategory}
+                        disabled={formCategory !== '自定义'}
                         onChange={(e) => setCustomCategory(e.target.value)}
-                        className="bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-2 text-xs text-slate-800 flex-1"
+                        className="bg-wash border border-stroke rounded-lg px-2.5 py-2 text-xs text-ink w-full"
                       />
-                    )}
-                  </div>
+                    </div>
+                  </Disclosure>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">所属项目 (可选)</label>
-                  <input
+                  <label htmlFor="task-project" className="block text-xs font-semibold text-ink mb-1">所属项目 (可选)</label>
+                  <input id="task-project"
                     type="text"
                     value={formProject}
                     onChange={(e) => setFormProject(e.target.value)}
                     placeholder="例如：销售管理系统"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line"
                   />
                 </div>
               </div>
@@ -828,93 +828,88 @@ export const TasksPage: React.FC = () => {
               {/* Priority & Status */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">优先级</label>
-                  <select
+                  <label className="block text-xs font-semibold text-ink mb-1">优先级</label>
+                  <Picker aria-label="优先级"
                     value={formPriority}
-                    onChange={(e) => setFormPriority(e.target.value as Priority)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    onValueChange={value => setFormPriority(value as Priority)}
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
                   >
                     <option value="urgent">🔴 紧急</option>
                     <option value="high">🟠 高优先</option>
                     <option value="medium">🔵 中等</option>
                     <option value="low">⚪ 普通</option>
-                  </select>
+                  </Picker>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">状态</label>
-                  <select
+                  <label className="block text-xs font-semibold text-ink mb-1">状态</label>
+                  <Picker aria-label="任务状态"
                     value={formStatus}
-                    onChange={(e) => setFormStatus(e.target.value as TaskStatus)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    onValueChange={value => setFormStatus(value as TaskStatus)}
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
                   >
                     <option value="todo">待办 (Todo)</option>
                     <option value="in_progress">进行中 (In Progress)</option>
                     <option value="completed">已完成 (Completed)</option>
-                  </select>
+                  </Picker>
                 </div>
               </div>
 
               {/* Plan Date & Due Date */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">计划日期</label>
-                  <input
+                  <label htmlFor="task-plan" className="block text-xs font-semibold text-ink mb-1">计划日期</label>
+                  <input id="task-plan"
                     type="date"
                     value={formPlanDate}
                     onChange={(e) => setFormPlanDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">截止日期 (可选)</label>
-                  <input
+                  <label htmlFor="task-due" className="block text-xs font-semibold text-ink mb-1">截止日期 (可选)</label>
+                  <input id="task-due"
                     type="date"
                     value={formDueDate}
                     onChange={(e) => setFormDueDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-action-line"
                   />
                 </div>
               </div>
 
               {/* Tags */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="task-tags" className="block text-xs font-semibold text-ink mb-1">
                   标签 (多个用逗号或空格隔开)
                 </label>
-                <input
+                <input id="task-tags"
                   type="text"
                   value={formTagsStr}
                   onChange={(e) => setFormTagsStr(e.target.value)}
                   placeholder="例如：后端, 重构, v1.2"
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  className="w-full bg-wash border border-stroke rounded-lg px-3.5 py-2 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line"
                 />
               </div>
 
               {/* Subtasks */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">子任务清单</label>
+                <label className="block text-xs font-semibold text-ink mb-1">子任务清单</label>
                 <div className="space-y-1.5 mb-2">
                   {subtasks.map((st, i) => (
                     <div
                       key={st.id || i}
-                      className="flex items-center justify-between gap-2 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-200/70"
+                      className="flex items-center justify-between gap-2 bg-wash px-3 py-1.5 rounded-lg border border-stroke"
                     >
-                      <button
-                        type="button"
-                        onClick={() => handleToggleSubtask(i)}
-                        className={`text-xs ${st.completed ? 'text-emerald-500' : 'text-slate-400'}`}
-                      >
-                        {st.completed ? '✓' : '○'}
-                      </button>
-                      <span className={`text-xs flex-1 truncate ${st.completed ? 'line-through text-slate-400' : 'text-slate-700'}`}>
+                      <Checkbox aria-label={`完成子任务 ${st.title}`} checked={st.completed} onChange={() => handleToggleSubtask(i)} />
+                      <span className={`text-xs flex-1 truncate ${st.completed ? 'line-through text-secondary' : 'text-ink'}`}>
                         {st.title}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleDeleteSubtask(i)}
-                        className="text-slate-400 hover:text-rose-500 p-0.5"
+                        aria-label={`删除子任务 ${st.title}`}
+                        className="text-secondary hover:text-danger-ink p-0.5"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -934,12 +929,12 @@ export const TasksPage: React.FC = () => {
                       }
                     }}
                     placeholder="输入子任务后回车或点击添加..."
-                    className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                    className="flex-1 bg-wash border border-stroke rounded-lg px-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line"
                   />
                   <button
                     type="button"
                     onClick={handleAddSubtask}
-                    className="px-3 py-1.5 text-xs bg-slate-200 hover:bg-slate-300 rounded-lg font-medium text-slate-700"
+                    className="px-3 py-1.5 text-xs bg-raised hover:bg-raised rounded-lg font-medium text-ink"
                   >
                     添加
                   </button>
@@ -947,18 +942,18 @@ export const TasksPage: React.FC = () => {
               </div>
 
               {/* Buttons */}
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+              <div className="pt-3 border-t border-rule flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => { if (!saving) setModalOpen(false); }}
-                  className="px-4 py-2 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                  className="px-4 py-2 text-xs font-medium text-secondary bg-wash hover:bg-raised rounded-lg transition-colors"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm"
+                  className="px-5 py-2 text-xs font-semibold text-onsolid bg-action-solid hover:bg-action-solid rounded-lg transition-colors shadow-sm"
                 >
                   {saving ? '保存中…' : '保存任务'}
                 </button>

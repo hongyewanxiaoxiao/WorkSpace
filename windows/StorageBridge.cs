@@ -31,6 +31,8 @@ namespace Workbench
         private readonly string backupDirectory;
         private readonly string legacyDirectory;
         private bool loadedLegacy;
+        private string archiveStage;
+        private BackupArchive.Installed installedMedia;
         private Selection import;
         private Selection export;
 
@@ -66,7 +68,7 @@ namespace Workbench
                     return ReadDatabase();
                 case "copyLegacyBackups":
                     CopyLegacyBackups();
-                    return "";
+                    return BackupArchive.CopyLegacyMedia(legacyDirectory, DataDirectory, key) ?? "";
                 case "writeDatabase":
                     WriteAtomic(databasePath, Convert.FromBase64String(data));
                     loadedLegacy = false;
@@ -87,11 +89,49 @@ namespace Workbench
                         throw new IOException("请选择与正在使用的数据库不同的备份路径。");
                     WriteAtomic(output, Convert.FromBase64String(data));
                     return "";
+                case "exportFull":
+                    var target = ConsumeSelection(ref export, key);
+                    if (SameFile(target,databasePath)) throw new IOException("不能覆盖当前数据库。");
+                    var split = data.IndexOf('\n');
+                    if (split < 0) throw new InvalidDataException("缺少备份参数。");
+                    using (var sqlite = new MemoryStream(Convert.FromBase64String(data.Substring(split+1)),false))
+                        BackupArchive.Write(target,sqlite,DataDirectory,split==0?null:data.Substring(0,split));
+                    return "";
+                case "stageFull":
+                    var source = ConsumeSelection(ref import,key);
+                    if (archiveStage!=null) throw new InvalidOperationException("已有备份正在恢复。");
+                    archiveStage=BackupArchive.TempDirectory();
+                    try
+                    {
+                        var manifest=BackupArchive.Unpack(source,archiveStage);
+                        return (manifest.media ?? "")+"\n"+Convert.ToBase64String(File.ReadAllBytes(Path.Combine(archiveStage,"workbench.db")));
+                    }
+                    catch { FinishRestore(false); throw; }
+                case "installFull":
+                    if (archiveStage==null || installedMedia!=null) throw new InvalidOperationException("没有待恢复的媒体。");
+                    installedMedia=BackupArchive.Install(archiveStage,DataDirectory);
+                    return installedMedia==null ? "" : installedMedia.name;
+                case "finishFull":
+                    FinishRestore(key == "commit");
+                    return "";
                 case "readImport":
                     return Convert.ToBase64String(File.ReadAllBytes(ConsumeSelection(ref import, key)));
                 default:
                     throw new InvalidOperationException("此存储操作不可用。");
             }
+        }
+
+        private void FinishRestore(bool committed)
+        {
+            var stage = archiveStage;
+            var media = installedMedia;
+            archiveStage = null;
+            installedMedia = null;
+            try
+            {
+                if (!committed && media != null && media.created) WallpaperFiles.Discard(DataDirectory, media.name);
+            }
+            finally { BackupArchive.Clean(stage); }
         }
 
         private string ReadDatabase()

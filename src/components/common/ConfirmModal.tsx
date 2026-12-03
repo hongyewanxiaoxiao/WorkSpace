@@ -37,7 +37,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   return (
     <Dialog title={title} onClose={close} className="confirm-dialog p-6">
       <div className="flex items-start gap-4">
-        <AlertTriangle size={23} className={isDanger ? 'text-rose-700 shrink-0' : 'text-amber-700 shrink-0'} />
+        <AlertTriangle size={23} className={isDanger ? 'text-danger-ink shrink-0' : 'text-warning-ink shrink-0'} />
         <div>
           <h3>{title}</h3>
           <p className="muted mt-2">{message}</p>

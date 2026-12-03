@@ -2,11 +2,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AIProvider, AppSettings, FamilyMember, Note, PageId, RecordPage, Task, UserProfile, pageIds } from '../types';
 import { calculateNextAnniversary, formatDateYMD } from '../lib/lunar';
 
-interface ToastState {
-  id: string;
-  message: string;
-  type: 'success' | 'error' | 'info';
-}
+import { emptyBook, type Book } from '../../core/finance';
+
+import { useShowToast, type ShowToast } from '../components/common/Toast';
 
 interface RecordTarget {
   page: RecordPage;
@@ -22,22 +20,22 @@ interface WorkbenchContextType {
   recordTarget: RecordTarget | null;
   consumeRecordTarget: (target: RecordTarget) => void;
   registerDraftSaver: (save: () => Promise<boolean>) => () => void;
+  book: Book;
+  refreshBook: () => Promise<boolean>;
   tasks: Task[];
-  refreshTasks: () => Promise<void>;
+  refreshTasks: () => Promise<boolean>;
   notes: Note[];
-  refreshNotes: () => Promise<void>;
+  refreshNotes: () => Promise<boolean>;
   familyMembers: FamilyMember[];
-  refreshFamily: () => Promise<void>;
+  refreshFamily: () => Promise<boolean>;
   aiProviders: AIProvider[];
-  refreshAIProviders: () => Promise<void>;
+  refreshAIProviders: () => Promise<boolean>;
   userProfile: UserProfile | null;
-  refreshProfile: () => Promise<void>;
+  refreshProfile: () => Promise<boolean>;
   settings: AppSettings | null;
-  refreshSettings: () => Promise<void>;
+  refreshSettings: () => Promise<boolean>;
   refreshAll: () => Promise<void>;
-  toasts: ToastState[];
-  showToast: (message: string, type?: ToastState['type']) => void;
-  removeToast: (id: string) => void;
+  showToast: ShowToast;
   searchOpen: boolean;
   searchText: string;
   openSearch: (text?: string) => void;
@@ -48,47 +46,34 @@ interface WorkbenchContextType {
 
 const WorkbenchContext = createContext<WorkbenchContextType | undefined>(undefined);
 
-export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:AppSettings | null }> = ({ children, initial }) => {
   const [ready, setReady] = useState(false);
   const [today, setToday] = useState(() => formatDateYMD(new Date()));
-  const [currentTab, setTab] = useState<PageId>('dashboard');
+  const [currentTab, setTab] = useState<PageId>(() => pageIds.find(p=>p===initial?.default_page) ?? 'dashboard');
   const [recordTarget, setRecordTarget] = useState<RecordTarget | null>(null);
+  const [book, setBook] = useState<Book>(emptyBook);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [family, setFamily] = useState<FamilyMember[]>([]);
   const [aiProviders, setAiProviders] = useState<AIProvider[]>([]);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [toasts, setToasts] = useState<ToastState[]>([]);
+  const [settings, setSettings] = useState<AppSettings | null>(initial);
+  const showToast = useShowToast();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
-  const draftSaver = useRef<(() => Promise<boolean>) | null>(null);
+  const draftSavers = useRef(new Set<() => Promise<boolean>>());
   const navigation = useRef(0);
-
-  const removeToast = useCallback((id: string) => {
-    setToasts(previous => previous.filter(toast => toast.id !== id));
-  }, []);
-
-  const showToast = useCallback((message: string, type: ToastState['type'] = 'success') => {
-    const id = crypto.randomUUID();
-    setToasts(previous => [
-      ...previous.filter(toast => toast.message !== message || toast.type !== type).slice(-1),
-      { id, message, type },
-    ]);
-    setTimeout(() => removeToast(id), type === 'error' ? 6500 : 3200);
-  }, [removeToast]);
+  const reads = useRef(new Map<string, number>());
 
   const registerDraftSaver = useCallback((save: () => Promise<boolean>) => {
-    draftSaver.current = save;
-    return () => {
-      if (draftSaver.current === save) draftSaver.current = null;
-    };
+    draftSavers.current.add(save);
+    return () => { draftSavers.current.delete(save); };
   }, []);
 
   const saveDraft = useCallback(async () => {
-    const save = draftSaver.current;
-    return save ? save() : true;
+    const results = await Promise.all([...draftSavers.current].map(save => save()));
+    return results.every(Boolean);
   }, []);
 
   const goTo = useCallback(async (page: PageId, target: RecordTarget | null) => {
@@ -113,16 +98,25 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const closeSearch = useCallback(() => setSearchOpen(false), []);
 
-  const read = useCallback(async <T,>(name: string, load: () => Promise<T>, apply: (value: T) => void) => {
-    if (!window.electronAPI) return;
+  const read = useCallback(async function fetchLatest<T>(name: string, load: () => Promise<T>, apply: (value: T) => void): Promise<boolean> {
+    if (!window.electronAPI) return false;
+    const request = (reads.current.get(name) ?? 0) + 1;
+    reads.current.set(name, request);
     try {
-      apply(await load());
+      const value = await load();
+      if (reads.current.get(name) !== request) return false;
+      apply(value);
+      return true;
     } catch (error) {
-      console.error(name, error);
-      showToast(`${name}未能加载`, 'error');
+      if (reads.current.get(name) === request) {
+        console.error(name, error);
+        showToast(`${name}未能加载`, 'error', () => void fetchLatest(name, load, apply));
+      }
+      return false;
     }
   }, [showToast]);
 
+  const refreshBook = useCallback(() => read('记账本', () => window.electronAPI.ledger.get(), setBook), [read]);
   const refreshTasks = useCallback(() =>
     read('任务', () => window.electronAPI.tasks.getAll({ includeArchived: true, includeDeleted: true }), setTasks), [read]);
   const refreshNotes = useCallback(() =>
@@ -137,21 +131,24 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     read('设置', () => window.electronAPI.settings.get(), setSettings), [read]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshTasks(), refreshNotes(), refreshFamily(), refreshAIProviders(), refreshProfile(), refreshSettings()]);
-  }, [refreshTasks, refreshNotes, refreshFamily, refreshAIProviders, refreshProfile, refreshSettings]);
+    await Promise.all([refreshBook(), refreshTasks(), refreshNotes(), refreshFamily(), refreshAIProviders(), refreshProfile(), refreshSettings()]);
+  }, [refreshBook, refreshTasks, refreshNotes, refreshFamily, refreshAIProviders, refreshProfile, refreshSettings]);
 
   const familyMembers = useMemo(() => {
     const now = new Date();
     return family.map(member => ({ ...member, ...calculateNextAnniversary(member, now) }))
-      .sort((a, b) => (a.days_remaining ?? 999) - (b.days_remaining ?? 999));
+      .sort((a, b) => {
+        const aPast = a.days_remaining < 0, bPast = b.days_remaining < 0;
+        return aPast === bPast ? (aPast ? b.days_remaining - a.days_remaining : a.days_remaining - b.days_remaining) : aPast ? 1 : -1;
+      });
   }, [family, today]);
 
   useEffect(() => {
     let active = true;
     const initialLoad = async () => {
       await Promise.all([
-        refreshTasks(), refreshNotes(), refreshFamily(), refreshAIProviders(), refreshProfile(),
-        read<AppSettings>('设置', () => window.electronAPI.settings.get(), initialSettings => {
+        refreshBook(), refreshTasks(), refreshNotes(), refreshFamily(), refreshAIProviders(), refreshProfile(),
+        initial || read<AppSettings>('设置', () => window.electronAPI.settings.get(), initialSettings => {
           if (!active) return;
           setSettings(initialSettings);
           const start = pageIds.find(page => page === initialSettings?.default_page);
@@ -162,15 +159,22 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
     void initialLoad();
     return () => { active = false; };
-  }, [read, refreshTasks, refreshNotes, refreshFamily, refreshAIProviders, refreshProfile]);
+  }, [initial, read, refreshBook, refreshTasks, refreshNotes, refreshFamily, refreshAIProviders, refreshProfile]);
 
   useEffect(() => {
-    const updateDate = () => setToday(formatDateYMD(new Date()));
+    let midnight: number;
+    const updateDate = () => {
+      clearTimeout(midnight);
+      const now = new Date();
+      setToday(formatDateYMD(now));
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      midnight = window.setTimeout(updateDate, next.getTime() - now.getTime());
+    };
     const onFocus = () => {
       updateDate();
       void refreshAIProviders();
     };
-    const timer = setInterval(updateDate, 5000);
+    updateDate();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', updateDate);
     const stopClose = window.electronAPI?.system.onBeforeClose(saveDraft);
@@ -180,7 +184,7 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (error) showToast(error, 'error');
     });
     return () => {
-      clearInterval(timer);
+      clearTimeout(midnight);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', updateDate);
       stopClose?.();
@@ -199,25 +203,28 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.repeat) return;
-      if (event.key.toLowerCase() === 'k') {
-        event.preventDefault();
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.repeat ||
+        event.isComposing || event.defaultPrevented || !ready) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'k' && key !== 'n') return;
+      event.preventDefault();
+      if (document.querySelector('[data-modal-open] > .modal-panel:not(.search-dialog,.capture-dialog)')) return;
+      if (key === 'k') {
         openSearch();
-      } else if (event.key.toLowerCase() === 'n') {
-        event.preventDefault();
+      } else {
         closeSearch();
         setQuickCaptureOpen(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [openSearch, closeSearch]);
+  }, [openSearch, closeSearch, ready]);
 
   return (
     <WorkbenchContext.Provider value={{
       ready, today, currentTab, setCurrentTab, openRecord, recordTarget, consumeRecordTarget, registerDraftSaver,
-      tasks, refreshTasks, notes, refreshNotes, familyMembers, refreshFamily, aiProviders, refreshAIProviders,
-      userProfile, refreshProfile, settings, refreshSettings, refreshAll, toasts, showToast, removeToast,
+      book, refreshBook, tasks, refreshTasks, notes, refreshNotes, familyMembers, refreshFamily, aiProviders, refreshAIProviders,
+      userProfile, refreshProfile, settings, refreshSettings, refreshAll, showToast,
       searchOpen, searchText, openSearch, closeSearch, quickCaptureOpen, setQuickCaptureOpen,
     }}>
       {children}

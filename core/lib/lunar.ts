@@ -1,52 +1,4 @@
-import { Lunar, Solar, LunarYear } from 'lunar-javascript';
-
-export const LUNAR_MONTHS = [
-  { value: 1, label: '正月 (一月)' },
-  { value: 2, label: '二月' },
-  { value: 3, label: '三月' },
-  { value: 4, label: '四月' },
-  { value: 5, label: '五月' },
-  { value: 6, label: '六月' },
-  { value: 7, label: '七月' },
-  { value: 8, label: '八月' },
-  { value: 9, label: '九月' },
-  { value: 10, label: '十月' },
-  { value: 11, label: '冬月 (十一月)' },
-  { value: 12, label: '腊月 (十二月)' },
-];
-
-export const LUNAR_DAYS = [
-  { value: 1, label: '初一' },
-  { value: 2, label: '初二' },
-  { value: 3, label: '初三' },
-  { value: 4, label: '初四' },
-  { value: 5, label: '初五' },
-  { value: 6, label: '初六' },
-  { value: 7, label: '初七' },
-  { value: 8, label: '初八' },
-  { value: 9, label: '初九' },
-  { value: 10, label: '初十' },
-  { value: 11, label: '十一' },
-  { value: 12, label: '十二' },
-  { value: 13, label: '十三' },
-  { value: 14, label: '十四' },
-  { value: 15, label: '十五' },
-  { value: 16, label: '十六' },
-  { value: 17, label: '十七' },
-  { value: 18, label: '十八' },
-  { value: 19, label: '十九' },
-  { value: 20, label: '二十' },
-  { value: 21, label: '廿一' },
-  { value: 22, label: '廿二' },
-  { value: 23, label: '廿三' },
-  { value: 24, label: '廿四' },
-  { value: 25, label: '廿五' },
-  { value: 26, label: '廿六' },
-  { value: 27, label: '廿七' },
-  { value: 28, label: '廿八' },
-  { value: 29, label: '廿九' },
-  { value: 30, label: '三十' },
-];
+import { LunarYear, Solar } from 'lunar-javascript';
 
 export const LUNAR_MONTH_NAMES = ['', '正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'];
 
@@ -55,6 +7,12 @@ export const LUNAR_DAY_NAMES = [
   '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十',
   '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十'
 ];
+
+const monthAliases: Record<string, string> = { 正: ' (一月)', 冬: ' (十一月)', 腊: ' (十二月)' };
+export const LUNAR_MONTHS = LUNAR_MONTH_NAMES.slice(1).map((name, i) => ({
+  value: i + 1, label: name + '月' + (monthAliases[name] ?? ''),
+}));
+export const LUNAR_DAYS = LUNAR_DAY_NAMES.slice(1).map((label, i) => ({ value: i + 1, label }));
 
 export interface AnniversaryCalculation {
   next_date: string;
@@ -85,176 +43,90 @@ export function getDiffDays(today: Date, target: Date): number {
   return Math.round(diffTime / (1000 * 60 * 60 * 24));
 }
 
-const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
-export function calculateNextAnniversary(
-  item: {
-    calendar_type: 'solar' | 'lunar';
-    month: number;
-    day: number;
-    birth_year?: number | null;
-    is_leap_month?: number;
-    repeat_yearly?: number;
-    is_anniversary?: number;
-  },
-  currentDate: Date = new Date()
-): AnniversaryCalculation {
-  const currentYear = currentDate.getFullYear();
-  const todayZero = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate());
+export const WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
-  let targetSolarDate: Date | null = null;
-  let ruleNote: string | undefined = undefined;
+interface AnniversaryDate {
+  calendar_type: 'solar' | 'lunar';
+  month: number;
+  day: number;
+  birth_year?: number | null;
+  is_leap_month?: number;
+  repeat_yearly?: number;
+  is_anniversary?: number;
+  created_at?: string;
+}
 
-  const getSolarForYear = (year: number): { date: Date; note?: string } => {
-    if (item.calendar_type === 'solar') {
-      let m = item.month;
-      let d = item.day;
-      let note: string | undefined = undefined;
-
-      if (m === 2 && d === 29) {
-        const isLeap = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
-        if (!isLeap) {
-          d = 28;
-          note = '公历平年按 2月28日 提醒';
-        }
-      }
-
-      return { date: new Date(year, m - 1, d), note };
-    } else {
-      const ly = LunarYear.fromYear(year);
-      const leapMonth = ly.getLeapMonth();
-      let m = item.month;
-      let note: string | undefined = undefined;
-
-      if (item.is_leap_month) {
-        if (leapMonth === item.month) {
-          m = -item.month;
-        } else {
-          m = item.month;
-          note = `该年无农历闰${item.month}月，顺延按农历${item.month}月提醒`;
-        }
-      }
-
-      try {
-        const lunar = Lunar.fromYmd(year, m, item.day);
-        const solar = lunar.getSolar();
-        return {
-          date: new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay()),
-          note,
-        };
-      } catch (err) {
-        if (item.day === 30) {
-          try {
-            const lunar = Lunar.fromYmd(year, m, 29);
-            const solar = lunar.getSolar();
-            return {
-              date: new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay()),
-              note: `该年农历${Math.abs(m)}月仅29天，顺延按该月最后一日(廿九)提醒`,
-            };
-          } catch {
-            // fallback
-          }
-        }
-        const lunar = Lunar.fromYmd(year, item.month, 1);
-        const solar = lunar.getSolar();
-        return {
-          date: new Date(solar.getYear(), solar.getMonth() - 1, 1),
-          note: '农历日期自动校准',
-        };
-      }
-    }
-  };
-
-  if (!item.repeat_yearly) {
-    const year = item.birth_year || currentYear;
-    const res = getSolarForYear(year);
-    targetSolarDate = res.date;
-    ruleNote = res.note;
-  } else {
-    const thisYearRes = getSolarForYear(currentYear);
-    const diff = getDiffDays(todayZero, thisYearRes.date);
-
-    if (diff >= 0) {
-      targetSolarDate = thisYearRes.date;
-      ruleNote = thisYearRes.note;
-    } else {
-      const nextYearRes = getSolarForYear(currentYear + 1);
-      targetSolarDate = nextYearRes.date;
-      ruleNote = nextYearRes.note;
-    }
+const lunarYears = new Map<number, ReturnType<typeof LunarYear.fromYear>>();
+function lunarYear(year: number) {
+  let info = lunarYears.get(year);
+  if (!info) {
+    info = LunarYear.fromYear(year);
+    if (lunarYears.size >= 4) lunarYears.delete(lunarYears.keys().next().value!);
+    lunarYears.set(year, info);
   }
+  return info;
+}
 
-  const daysRemaining = getDiffDays(todayZero, targetSolarDate);
+function calendarYear(calendar: AnniversaryDate['calendar_type'], date: Date) {
+  const year = date.getFullYear();
+  if (calendar === 'solar') return year;
+  const newYear = Solar.fromJulianDay(lunarYear(year).getMonth(1).getFirstJulianDay());
+  return date.getMonth() + 1 < newYear.getMonth() ||
+    (date.getMonth() + 1 === newYear.getMonth() && date.getDate() < newYear.getDay()) ? year - 1 : year;
+}
 
-  let upcomingAge: number | null = null;
-  if (!item.is_anniversary && item.birth_year && item.birth_year > 1900) {
-    upcomingAge = targetSolarDate.getFullYear() - item.birth_year;
-    if (upcomingAge < 0) upcomingAge = 0;
-  }
-
-  const targetSolar = Solar.fromDate(targetSolarDate);
-  const targetLunar = targetSolar.getLunar();
-  const nextWeekday = WEEKDAYS[targetSolarDate.getDay()];
-
-  const nextLunarMonthName = targetLunar.getMonthInChinese();
-  const nextLunarDayName = targetLunar.getDayInChinese();
-  const nextLunarGanZhi = targetLunar.getYearInGanZhi();
-  const nextLunarShengXiao = targetLunar.getYearShengXiao();
-
-  const nextLunarDate = `农历${nextLunarMonthName}月${nextLunarDayName}`;
-  const nextLunarFull = `农历 ${nextLunarGanZhi}(${nextLunarShengXiao})年 ${nextLunarMonthName}月${nextLunarDayName}`;
-
-  let shengxiao: string | undefined = undefined;
-  let ganzhi: string | undefined = undefined;
-  if (item.birth_year && item.birth_year > 1900) {
-    try {
-      if (item.calendar_type === 'lunar') {
-        const safeDay = Math.min(Math.max(item.day, 1), 29);
-        const birthLunar = Lunar.fromYmd(item.birth_year, item.month, safeDay);
-        shengxiao = birthLunar.getYearShengXiao();
-        ganzhi = birthLunar.getYearInGanZhi();
-      } else {
-        const safeDay = Math.min(Math.max(item.day, 1), 28);
-        const birthSolar = Solar.fromYmd(item.birth_year, item.month, safeDay);
-        const birthLunar = birthSolar.getLunar();
-        shengxiao = birthLunar.getYearShengXiao();
-        ganzhi = birthLunar.getYearInGanZhi();
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  const lFest = targetLunar.getFestivals() || [];
-  const sFest = targetSolar.getFestivals() || [];
-  const allFestivals = Array.from(new Set([...lFest, ...sFest]));
-  const festival = allFestivals.length > 0 ? allFestivals.join(' · ') : undefined;
-
-  let formattedDate = '';
-  let secondaryDate = '';
-
+function dateInYear(item: AnniversaryDate, year: number): { date: Date; note?: string } {
   if (item.calendar_type === 'solar') {
-    formattedDate = `公历 ${item.month}月${item.day}日`;
-    secondaryDate = `对应${nextLunarDate}`;
-  } else {
-    const monthName = LUNAR_MONTH_NAMES[item.month] || `${item.month}月`;
-    const dayName = LUNAR_DAY_NAMES[item.day] || `${item.day}日`;
-    formattedDate = `农历 ${item.is_leap_month ? '闰' : ''}${monthName}月${dayName}`;
-    secondaryDate = `对应公历 ${formatDateYMD(targetSolarDate)} (${nextWeekday})`;
+    const lastDay = new Date(year, item.month, 0).getDate();
+    const day = Math.min(item.day, lastDay);
+    return {
+      date: new Date(year, item.month - 1, day),
+      note: day === item.day ? undefined : item.month === 2 && item.day === 29 ?
+        '公历平年按 2月28日 提醒' : `按该月最后一日（${item.month}月${day}日）提醒`,
+    };
   }
+  const info = lunarYear(year), leap = item.is_leap_month && info.getMonth(-item.month);
+  const month = leap || info.getMonth(item.month);
+  const day = Math.min(item.day, month.getDayCount());
+  const solar = Solar.fromJulianDay(month.getFirstJulianDay() + day - 1);
+  const notes = [];
+  if (item.is_leap_month && !leap) notes.push(`该年无闰${item.month}月，按农历${item.month}月提醒`);
+  if (day !== item.day) notes.push(`该年农历${item.month}月仅29天，按廿九提醒`);
+  return { date: new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay()), note: notes.join('，') || undefined };
+}
 
+export function nextOccurrence(item: AnniversaryDate, today: Date) {
+  const currentYear = calendarYear(item.calendar_type, today);
+  const repeats = item.repeat_yearly !== 0;
+  const year = repeats ? Math.max(currentYear, item.birth_year ?? currentYear) :
+    item.birth_year ?? (item.created_at ? calendarYear(item.calendar_type, new Date(item.created_at)) : currentYear);
+  let event = dateInYear(item, year), eventYear = year;
+  if (repeats && getDiffDays(today, event.date) < 0) event = dateInYear(item, ++eventYear);
+  return { ...event, year: eventYear, remaining: getDiffDays(today, event.date) };
+}
+
+export function calculateNextAnniversary(item: AnniversaryDate, currentDate = new Date()): AnniversaryCalculation {
+  const event = nextOccurrence(item, currentDate);
+  const targetSolar = Solar.fromDate(event.date), targetLunar = targetSolar.getLunar();
+  const nextLunarDate = `农历${targetLunar.getMonthInChinese()}月${targetLunar.getDayInChinese()}`;
+  const nextWeekday = WEEKDAYS[event.date.getDay()];
+  const nextDate = formatDateYMD(event.date);
+  const birthLunar = item.birth_year ? Solar.fromDate(dateInYear(item, item.birth_year).date).getLunar() : null;
+  const festivals = [...new Set([...targetLunar.getFestivals(), ...targetSolar.getFestivals()])];
   return {
-    next_date: formatDateYMD(targetSolarDate),
+    next_date: nextDate,
     next_lunar_date: nextLunarDate,
-    next_lunar_full: nextLunarFull,
+    next_lunar_full: `农历 ${targetLunar.getYearInGanZhi()}(${targetLunar.getYearShengXiao()})年 ${nextLunarDate.slice(2)}`,
     next_weekday: nextWeekday,
-    days_remaining: daysRemaining,
-    upcoming_age: upcomingAge,
-    formatted_date: formattedDate,
-    secondary_date: secondaryDate,
-    shengxiao,
-    ganzhi,
-    festival,
-    rule_note: ruleNote,
+    days_remaining: event.remaining,
+    upcoming_age: !item.is_anniversary && item.birth_year ? Math.max(0, event.year - item.birth_year) : null,
+    formatted_date: item.calendar_type === 'solar' ? `公历 ${item.month}月${item.day}日` :
+      `农历 ${item.is_leap_month ? '闰' : ''}${LUNAR_MONTH_NAMES[item.month]}月${LUNAR_DAY_NAMES[item.day]}`,
+    secondary_date: item.calendar_type === 'solar' ? '对应' + nextLunarDate : `对应公历 ${nextDate} (${nextWeekday})`,
+    shengxiao: birthLunar?.getYearShengXiao(),
+    ganzhi: birthLunar?.getYearInGanZhi(),
+    festival: festivals.length ? festivals.join(' · ') : undefined,
+    rule_note: event.note,
   };
 }

@@ -1,8 +1,17 @@
 import { DatabaseManager } from './db/database';
 import { formatDateYMD } from './lib/lunar';
 
+import { registerLedger } from './ledger';
+import { displayAIProviderName } from './ai-providers';
+import { checkRecordList, encodeRecordList } from './recordLists';
+import { appearanceDefaults, checkAppearance, mediaName, readWallpaperCrop, wallpaperDraftName, isWallpaperCrop, type WallpaperCrop } from './appearance';
+
 type BackupSelection = { token: string; path: string };
 export interface DesktopActions {
+  chooseWallpaper(preview: boolean): Promise<string | null>;
+  copyWallpaperDraft(name: string): Promise<string>;
+  discardWallpaper(name: string): Promise<void>;
+  configureStartup(enabled: boolean): Promise<void>;
   chooseExport(defaultFile: string): Promise<BackupSelection | null>;
   chooseImport(): Promise<BackupSelection | null>;
   openDataDirectory(): Promise<void>;
@@ -11,6 +20,7 @@ export interface DesktopActions {
 }
 
 type Handler = (...args: any[]) => Promise<unknown>;
+export type DesktopChange = 'settings' | 'maintenance';
 
 function getNextWeeklyReset(dayOfWeek: number, now: Date): string {
   const resetDay = Number.isInteger(dayOfWeek) && dayOfWeek >= 1 && dayOfWeek <= 7 ? dayOfWeek : 1;
@@ -25,6 +35,44 @@ interface Quota {
   used_weekly: number;
   reset_weekly_at: string | null;
   reset_weekly_day: number;
+}
+
+function searchTerm(query: string): string {
+  return '%' + query.trim().replace(/[!_%]/g, '!$&') + '%';
+}
+
+function taskTitle(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('请输入任务标题');
+  return value.trim();
+}
+
+function taskChoice(field: 'status' | 'priority', value: unknown): string {
+  const choices = field === 'status' ? ['todo', 'in_progress', 'completed'] : ['low', 'medium', 'high', 'urgent'];
+  if (typeof value !== 'string' || !choices.includes(value))
+    throw new Error(field === 'status' ? '任务状态无效' : '任务优先级无效');
+  return value;
+}
+
+function checkFamilyDate(item: {month: number; day: number; calendar_type?: string}) {
+  const calendar = item.calendar_type ?? 'solar';
+  const lastDay = calendar === 'lunar' ? 30 : new Date(2000, item.month, 0).getDate();
+  if (!['lunar','solar'].includes(calendar) || !Number.isInteger(item.month) || item.month < 1 || item.month > 12 ||
+      !Number.isInteger(item.day) || item.day < 1 || item.day > lastDay) throw new Error('请选择有效的月份和日期');
+}
+
+function checkQuotaInput(values: Record<string, any>) {
+  for (const key of ['limit_5h','limit_weekly','used_5h','used_weekly']) {
+    const n = values[key];
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new Error('额度和使用量须为非负整数');
+  }
+  const hours = values.window_5h_hours, day = values.reset_weekly_day;
+  if (hours !== undefined && (!Number.isFinite(hours) || hours <= 0 || hours > 8760)) throw new Error('倒计时时长无效');
+  if (day !== undefined && (!Number.isInteger(day) || day < 1 || day > 7)) throw new Error('每周重置日无效');
+}
+
+function encodeLeadDays(value: unknown): string {
+  checkRecordList('remind_days', value);
+  return JSON.stringify([...new Set(value as number[])].sort((a,b)=>b-a));
 }
 
 function currentQuota(provider: Quota, now: Date) {
@@ -46,76 +94,57 @@ export function registerHandlers(
   db: DatabaseManager,
   handle: (channel: string, handler: Handler) => void,
   desktop: DesktopActions,
-  onSettingsChange: () => void,
+  onDesktopChange: (change: DesktopChange) => void,
 ): void {
 
-  // ================= TASKS =================
-  handle('task:getAll', async (filters: {
-    status?: string;
-    category?: string;
-    project?: string;
-    is_archived?: number;
-    is_deleted?: number;
-    includeArchived?: boolean;
-    includeDeleted?: boolean;
-    search?: string;
-  } = {}) => {
-    let sql = 'SELECT * FROM tasks WHERE 1=1';
-    const params: any[] = [];
+  registerLedger(db, handle);
+  // A native login-item write yields. Queue its dependent preference writes and database restores in call order.
+  let settingsWrites = Promise.resolve();
+  function inSettingsOrder<T>(operation: () => Promise<T> | T): Promise<T> {
+    const result = settingsWrites.then(operation);
+    settingsWrites = result.then(() => {}, () => {});
+    return result;
+  }
 
-    if (filters.is_deleted !== undefined) {
-      sql += ' AND is_deleted = ?';
-      params.push(filters.is_deleted);
-    } else if (!filters.includeDeleted) {
-      sql += ' AND is_deleted = 0';
+  function updateRecord(table: string, id: string, values: Record<string, unknown>, allowed: string[], now: string) {
+    const keys = allowed.filter(key => values[key] !== undefined);
+    const sets = ['updated_at = ?', ...keys.map(key => key + ' = ?')];
+    db.run(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`, [now, ...keys.map(key => values[key]), id], true);
+    return { success: true };
+  }
+
+  // Deleting an archived record moves it to the same trash view as an active record.
+  function listFilter(filters: Record<string, unknown>, exact: string[], search: string[]) {
+    const clauses = [], params: unknown[] = [];
+    for (const key of ['is_deleted', 'is_archived', ...exact]) {
+      const value = filters[key];
+      if (value !== undefined && value !== '' && value !== '全部') {
+        clauses.push(key + ' = ?');
+        params.push(value);
+      }
     }
-
-    if (filters.is_archived !== undefined) {
-      sql += ' AND is_archived = ?';
-      params.push(filters.is_archived);
-    } else if (!filters.includeArchived && filters.is_deleted !== 1) {
-      sql += filters.includeDeleted ? ' AND (is_archived = 0 OR is_deleted = 1)' : ' AND is_archived = 0';
+    if (filters.is_deleted === undefined && !filters.includeDeleted) clauses.push('is_deleted = 0');
+    if (filters.is_archived === undefined && !filters.includeArchived && filters.is_deleted !== 1)
+      clauses.push(filters.includeDeleted ? '(is_archived = 0 OR is_deleted = 1)' : 'is_archived = 0');
+    if (typeof filters.search === 'string' && filters.search.trim()) {
+      const term = searchTerm(filters.search);
+      clauses.push('(' + search.map(key => key + " LIKE ? ESCAPE '!'").join(' OR ') + ')');
+      params.push(...search.map(() => term));
     }
+    return { where: clauses.length ? ' WHERE ' + clauses.join(' AND ') : '', params };
+  }
 
-    if (filters.status) {
-      sql += ' AND status = ?';
-      params.push(filters.status);
-    }
-
-    if (filters.category && filters.category !== '全部') {
-      sql += ' AND category = ?';
-      params.push(filters.category);
-    }
-
-    if (filters.project && filters.project !== '全部') {
-      sql += ' AND project = ?';
-      params.push(filters.project);
-    }
-
-    if (filters.search) {
-      sql += ' AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)';
-      const term = `%${filters.search}%`;
-      params.push(term, term, term);
-    }
-
-    sql += ` ORDER BY 
-      CASE WHEN status = 'completed' THEN 1 ELSE 0 END ASC,
-      CASE WHEN plan_date IS NULL OR plan_date = '' THEN 1 ELSE 0 END ASC,
-      plan_date ASC,
-      CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END ASC,
-      created_at DESC;`;
-
-    const rows = db.query(sql, params);
-    return rows.map((r) => ({
-      ...r,
-      tags: r.tags ? JSON.parse(r.tags) : [],
-      subtasks: r.subtasks ? JSON.parse(r.subtasks) : [],
-    }));
+  handle('task:getAll', async (filters = {}) => {
+    const {where, params} = listFilter(filters, ['status','category','project'], ['title','description','tags']);
+    return db.query(`SELECT * FROM tasks${where} ORDER BY
+      CASE WHEN status='completed' THEN 1 ELSE 0 END, CASE WHEN plan_date IS NULL OR plan_date='' THEN 1 ELSE 0 END,
+      plan_date, CASE priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, created_at DESC`, params)
+      .map(r => ({...r, tags: JSON.parse(r.tags || '[]'), subtasks: JSON.parse(r.subtasks || '[]')}));
   });
 
   handle('task:create', async (task: any) => {
     const now = new Date().toISOString();
-    const id = task.id || `task_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const id = task.id || "task_" + crypto.randomUUID();
     const success = db.run(
       `INSERT INTO tasks (
         id, title, description, category, project, priority, status,
@@ -124,19 +153,19 @@ export function registerHandlers(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         id,
-        task.title,
+        taskTitle(task.title),
         task.description || '',
         task.category || '工作',
         task.project || null,
-        task.priority || 'medium',
-        task.status || 'todo',
+        taskChoice('priority', task.priority === undefined ? 'medium' : task.priority),
+        taskChoice('status', task.status === undefined ? 'todo' : task.status),
         task.plan_date || null,
         task.due_date || null,
         task.status === 'completed' ? task.completed_at || now : null,
         task.is_archived || 0,
         0,
-        JSON.stringify(task.tags || []),
-        JSON.stringify(task.subtasks || []),
+        encodeRecordList('tags', task.tags),
+        encodeRecordList('subtasks', task.subtasks),
         task.source_note_id || null,
         now,
         now,
@@ -147,38 +176,22 @@ export function registerHandlers(
 
   handle('task:update', async (id: string, updates: any) => {
     const now = new Date().toISOString();
-    const currentList = db.query('SELECT * FROM tasks WHERE id = ?;', [id]);
-    if (currentList.length === 0) return { success: false, message: '任务不存在' };
+    const values = { ...updates };
+    if (updates.title !== undefined) values.title = taskTitle(updates.title);
+    for (const field of ['status','priority'] as const)
+      if (updates[field] !== undefined) values[field] = taskChoice(field, updates[field]);
     if (updates.status !== undefined && updates.completed_at === undefined) {
-      updates.completed_at = updates.status === 'completed' ? currentList[0].completed_at || now : null;
+      values.completed_at = updates.status === 'completed' ?
+        db.query('SELECT completed_at FROM tasks WHERE id=?', [id])[0]?.completed_at || now : null;
     }
-
-    const fields = [
-      'title', 'description', 'category', 'project', 'priority', 'status',
-      'plan_date', 'due_date', 'completed_at', 'is_archived', 'is_deleted',
-      'tags', 'subtasks', 'source_note_id'
-    ];
-
-    const sets: string[] = ['updated_at = ?'];
-    const params: any[] = [now];
-
-    for (const key of fields) {
-      if (updates[key] !== undefined) {
-        sets.push(`${key} = ?`);
-        if (key === 'tags' || key === 'subtasks') {
-          params.push(JSON.stringify(updates[key]));
-        } else {
-          params.push(updates[key]);
-        }
-      }
-    }
-
-    params.push(id);
-    const success = db.run(`UPDATE tasks SET ${sets.join(', ')} WHERE id = ?;`, params);
-    return { success };
+    if (updates.tags !== undefined) values.tags = encodeRecordList('tags', updates.tags);
+    if (updates.subtasks !== undefined) values.subtasks = encodeRecordList('subtasks', updates.subtasks);
+    return updateRecord('tasks', id, values, ['title','description','category','project','priority','status',
+      'plan_date','due_date','completed_at','is_archived','is_deleted','tags','subtasks','source_note_id'], now);
   });
 
   handle('task:toggleStatus', async (id: string, status: string) => {
+    taskChoice('status', status);
     const now = new Date().toISOString();
     const success = db.run(
       "UPDATE tasks SET status = ?, completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE NULL END, updated_at = ? WHERE id = ?;",
@@ -190,18 +203,18 @@ export function registerHandlers(
 
   handle('task:delete', async (id: string, permanent: boolean = false) => {
     if (permanent) {
-      const success = db.run('DELETE FROM tasks WHERE id = ?;', [id]);
+      const success = db.run('DELETE FROM tasks WHERE id = ?;', [id], true);
       return { success };
     } else {
       const now = new Date().toISOString();
-      const success = db.run('UPDATE tasks SET is_deleted = 1, updated_at = ? WHERE id = ?;', [now, id]);
+      const success = db.run('UPDATE tasks SET is_deleted = 1, updated_at = ? WHERE id = ?;', [now, id], true);
       return { success };
     }
   });
 
   handle('task:restore', async (id: string) => {
     const now = new Date().toISOString();
-    const success = db.run('UPDATE tasks SET is_deleted = 0, updated_at = ? WHERE id = ?;', [now, id]);
+    const success = db.run('UPDATE tasks SET is_deleted = 0, updated_at = ? WHERE id = ?;', [now, id], true);
     return { success };
   });
 
@@ -211,61 +224,17 @@ export function registerHandlers(
   });
 
   // ================= NOTES =================
-  handle('note:getAll', async (filters: {
-    category?: string;
-    is_archived?: number;
-    is_deleted?: number;
-    is_pinned?: number;
-    search?: string;
-    includeArchived?: boolean;
-    includeDeleted?: boolean;
-  } = {}) => {
-    let sql = 'SELECT * FROM notes WHERE 1=1';
-    const params: any[] = [];
-
-    if (filters.is_deleted !== undefined) {
-      sql += ' AND is_deleted = ?';
-      params.push(filters.is_deleted);
-    } else if (!filters.includeDeleted) {
-      sql += ' AND is_deleted = 0';
-    }
-
-    if (filters.is_archived !== undefined) {
-      sql += ' AND is_archived = ?';
-      params.push(filters.is_archived);
-    } else if (!filters.includeArchived && filters.is_deleted !== 1) {
-      sql += ' AND is_archived = 0';
-    }
-
-    if (filters.category && filters.category !== '全部') {
-      sql += ' AND category = ?';
-      params.push(filters.category);
-    }
-
-    if (filters.is_pinned !== undefined) {
-      sql += ' AND is_pinned = ?';
-      params.push(filters.is_pinned);
-    }
-
-    if (filters.search) {
-      sql += ' AND (title LIKE ? OR content LIKE ? OR tags LIKE ?)';
-      const term = `%${filters.search}%`;
-      params.push(term, term, term);
-    }
-
-    sql += ' ORDER BY is_pinned DESC, updated_at DESC;';
-    const rows = db.query(sql, params);
-    return rows.map((r) => ({
-      ...r,
-      tags: r.tags ? JSON.parse(r.tags) : [],
-    }));
+  handle('note:getAll', async (filters = {}) => {
+    const {where, params} = listFilter(filters, ['category','is_pinned'], ['title','content','tags']);
+    return db.query(`SELECT * FROM notes${where} ORDER BY is_pinned DESC, updated_at DESC`, params)
+      .map(r => ({...r, tags: JSON.parse(r.tags || '[]')}));
   });
 
   handle('note:save', async (note: any) => {
     const now = new Date().toISOString();
     if (!note.id) {
       // Create new
-      const id = `note_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const id = "note_" + crypto.randomUUID();
       const success = db.run(
         `INSERT INTO notes (
           id, title, content, category, tags, is_pinned, is_archived,
@@ -276,7 +245,7 @@ export function registerHandlers(
           note.title || '',
           note.content || '',
           note.category || '收件箱',
-          JSON.stringify(note.tags || []),
+          encodeRecordList('tags', note.tags),
           note.is_pinned || 0,
           note.is_archived || 0,
           0,
@@ -287,34 +256,20 @@ export function registerHandlers(
       );
       return { success, id };
     } else {
-      // Update existing
-      const fields = ['title', 'content', 'category', 'tags', 'is_pinned', 'is_archived', 'is_deleted', 'note_type'];
-      const sets: string[] = ['updated_at = ?'];
-      const params: any[] = [now];
-
-      for (const key of fields) {
-        if (note[key] !== undefined) {
-          sets.push(`${key} = ?`);
-          if (key === 'tags') {
-            params.push(JSON.stringify(note[key]));
-          } else {
-            params.push(note[key]);
-          }
-        }
-      }
-      params.push(note.id);
-      const success = db.run(`UPDATE notes SET ${sets.join(', ')} WHERE id = ?;`, params, true);
-      return { success, id: note.id };
+      const values = { ...note };
+      if (note.tags !== undefined) values.tags = encodeRecordList('tags', note.tags);
+      return { ...updateRecord('notes', note.id, values,
+        ['title','content','category','tags','is_pinned','is_archived','is_deleted','note_type'], now), id: note.id };
     }
   });
 
   handle('note:delete', async (id: string, permanent: boolean = false) => {
     if (permanent) {
-      const success = db.run('DELETE FROM notes WHERE id = ?;', [id]);
+      const success = db.run('DELETE FROM notes WHERE id = ?;', [id], true);
       return { success };
     } else {
       const now = new Date().toISOString();
-      const success = db.run('UPDATE notes SET is_deleted = 1, updated_at = ? WHERE id = ?;', [now, id]);
+      const success = db.run('UPDATE notes SET is_deleted = 1, updated_at = ? WHERE id = ?;', [now, id], true);
       return { success };
     }
   });
@@ -324,13 +279,14 @@ export function registerHandlers(
     const rows = db.query('SELECT * FROM family_members ORDER BY month ASC, day ASC;');
     return rows.map((r) => ({
       ...r,
-      remind_days: r.remind_days ? JSON.parse(r.remind_days) : [7, 1, 0],
+      remind_days: r.remind_days == null ? null : JSON.parse(r.remind_days),
     }));
   });
 
   handle('family:create', async (item: any) => {
     const now = new Date().toISOString();
-    const id = item.id || `family_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    checkFamilyDate(item);
+    const id = item.id || "family_" + crypto.randomUUID();
     const success = db.run(
       `INSERT INTO family_members (
         id, name, relationship, is_anniversary, calendar_type, month, day,
@@ -348,42 +304,39 @@ export function registerHandlers(
         item.birth_year || null,
         item.is_leap_month || 0,
         item.repeat_yearly !== undefined ? item.repeat_yearly : 1,
-        JSON.stringify(item.remind_days || [7, 1, 0]),
+        item.remind_days == null ? null : encodeLeadDays(item.remind_days),
         item.notes || '',
         now,
         now,
       ]
     );
+    setTimeout(onDesktopChange, 0, 'maintenance');
     return { success, id };
   });
 
   handle('family:update', async (id: string, updates: any) => {
-    const now = new Date().toISOString();
-    const fields = [
-      'name', 'relationship', 'is_anniversary', 'calendar_type', 'month', 'day',
-      'birth_year', 'is_leap_month', 'repeat_yearly', 'remind_days', 'notes'
-    ];
-    const sets: string[] = ['updated_at = ?'];
-    const params: any[] = [now];
-
-    for (const key of fields) {
-      if (updates[key] !== undefined) {
-        sets.push(`${key} = ?`);
-        if (key === 'remind_days') {
-          params.push(JSON.stringify(updates[key]));
-        } else {
-          params.push(updates[key]);
-        }
-      }
+    const values = { ...updates };
+    if (updates.month !== undefined || updates.day !== undefined || updates.calendar_type !== undefined) {
+      const [stored] = db.query('SELECT month,day,calendar_type FROM family_members WHERE id=?', [id]);
+      if (!stored) throw new Error('记录已不存在，请刷新后重试');
+      checkFamilyDate({...stored, ...updates});
     }
-    params.push(id);
-    const success = db.run(`UPDATE family_members SET ${sets.join(', ')} WHERE id = ?;`, params);
-    return { success };
+    if (updates.remind_days !== undefined)
+      values.remind_days = updates.remind_days === null ? null : encodeLeadDays(updates.remind_days);
+    const result = updateRecord('family_members', id, values, ['name','relationship','is_anniversary','calendar_type','month','day',
+      'birth_year','is_leap_month','repeat_yearly','remind_days','notes'], new Date().toISOString());
+    if (['calendar_type','month','day','birth_year','is_leap_month','repeat_yearly','remind_days'].some(key => key in updates))
+      setTimeout(onDesktopChange, 0, 'maintenance');
+    return result;
   });
 
   handle('family:delete', async (id: string) => {
-    const success = db.run('DELETE FROM family_members WHERE id = ?;', [id]);
-    return { success };
+    if (!db.query('SELECT 1 FROM family_members WHERE id=?',[id]).length) throw new Error('记录已不存在，请刷新后重试');
+    db.runBatch([
+      ['DELETE FROM anniversary_reminders WHERE member_id=?',[id]],
+      ['DELETE FROM family_members WHERE id=?',[id]],
+    ]);
+    return {success:true};
   });
 
   // ================= AI CONSOLE (AI 控制台) =================
@@ -392,15 +345,16 @@ export function registerHandlers(
     const rows = db.query<any>('SELECT * FROM ai_providers ORDER BY is_pinned DESC, sort_order ASC, created_at ASC;');
     const changed: [string, any[]][] = [];
     const providers = rows.map(row => {
+      const name = displayAIProviderName(row.provider_type, row.name);
       const quota = currentQuota(row, now);
       if (Object.entries(quota).some(([key, value]) => row[key] !== value)) {
         changed.push([
           'UPDATE ai_providers SET used_5h = ?, reset_5h_at = ?, used_weekly = ?, reset_weekly_at = ?, updated_at = ? WHERE id = ?;',
           [quota.used_5h, quota.reset_5h_at, quota.used_weekly, quota.reset_weekly_at, now.toISOString(), row.id],
         ]);
-        return { ...row, ...quota, updated_at: now.toISOString() };
+        return { ...row, ...quota, name, updated_at: now.toISOString() };
       }
-      return row;
+      return name === row.name ? row : { ...row, name };
     });
     db.runBatch(changed);
     return providers;
@@ -408,7 +362,8 @@ export function registerHandlers(
 
   handle('ai:create', async (item: any) => {
     const now = new Date().toISOString();
-    const id = item.id || `ai_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    checkQuotaInput(item);
+    const id = item.id || "ai_" + crypto.randomUUID();
     const nextWeekly = getNextWeeklyReset(item.reset_weekly_day || 1, new Date(now));
 
     const success = db.run(
@@ -446,6 +401,7 @@ export function registerHandlers(
   });
 
   handle('ai:update', async (id: string, updates: any) => {
+    checkQuotaInput(updates);
     const now = new Date().toISOString();
     const [provider] = db.query('SELECT * FROM ai_providers WHERE id = ?;', [id]);
     if (!provider) return { success: false, message: '服务商不存在' };
@@ -455,39 +411,13 @@ export function registerHandlers(
     if (newDay !== provider.reset_weekly_day) {
       valuesToSave.reset_weekly_at = getNextWeeklyReset(newDay, new Date(now));
     }
-    const fields = [
-      'name', 'provider_type', 'icon', 'color', 'website_url', 'model_name',
-      'window_5h_hours', 'limit_5h', 'used_5h', 'reset_5h_at',
-      'limit_weekly', 'used_weekly', 'reset_weekly_day', 'reset_weekly_at',
-      'notes', 'is_pinned', 'sort_order'
-    ];
-
-    const setClauses: string[] = [];
-    const values: any[] = [];
-
-    for (const key of fields) {
-      if (valuesToSave[key] !== undefined) {
-        setClauses.push(`${key} = ?`);
-        values.push(valuesToSave[key]);
-      }
-    }
-
-    if (setClauses.length === 0) return { success: true };
-
-    setClauses.push('updated_at = ?');
-    values.push(now);
-    values.push(id);
-
-    const success = db.run(
-      `UPDATE ai_providers SET ${setClauses.join(', ')} WHERE id = ?;`,
-      values
-    );
-
-    return { success };
+    return updateRecord('ai_providers', id, valuesToSave, ['name','provider_type','icon','color','website_url','model_name',
+      'window_5h_hours','limit_5h','used_5h','reset_5h_at','limit_weekly','used_weekly','reset_weekly_day',
+      'reset_weekly_at','notes','is_pinned','sort_order'], now);
   });
 
   handle('ai:delete', async (id: string) => {
-    const success = db.run('DELETE FROM ai_providers WHERE id = ?;', [id]);
+    const success = db.run('DELETE FROM ai_providers WHERE id = ?;', [id], true);
     return { success };
   });
 
@@ -499,8 +429,9 @@ export function registerHandlers(
 
     const p = rows[0];
     const quota = currentQuota(p, now);
-    const newUsed5h = Math.min((quota.used_5h || 0) + count, p.limit_5h || 9999);
-    const newUsedWeekly = (quota.used_weekly || 0) + (applyWeekly ? count : 0);
+    const newUsed5h = quota.used_5h + count;
+    const newUsedWeekly = quota.used_weekly + (applyWeekly ? count : 0);
+    if (!Number.isSafeInteger(newUsed5h) || !Number.isSafeInteger(newUsedWeekly)) throw new Error('累计使用次数超出精确计算范围');
 
     // Start 5h window if not active or already expired
     let newReset5hAt = quota.reset_5h_at;
@@ -521,7 +452,7 @@ export function registerHandlers(
     const now = new Date().toISOString();
     const success = db.run(
       'UPDATE ai_providers SET used_5h = 0, reset_5h_at = NULL, updated_at = ? WHERE id = ?;',
-      [now, id]
+      [now, id], true
     );
     return { success };
   });
@@ -537,7 +468,7 @@ export function registerHandlers(
       return { success: false, message: '倒计时时长无效' };
     }
     const newReset5hAt = new Date(now.getTime() + windowHours * 3600 * 1000).toISOString();
-    const newUsed5h = setFull ? (p.limit_5h || 40) : (currentQuota(p, now).used_5h || 0);
+    const newUsed5h = setFull ? p.limit_5h : (currentQuota(p, now).used_5h || 0);
 
     const success = db.run(
       'UPDATE ai_providers SET used_5h = ?, reset_5h_at = ?, updated_at = ? WHERE id = ?;',
@@ -549,8 +480,8 @@ export function registerHandlers(
   handle('ai:resetWeekly', async (id: string) => {
     const now = new Date().toISOString();
     const rows = db.query<any>('SELECT reset_weekly_day FROM ai_providers WHERE id = ?;', [id]);
-    const day = rows.length > 0 ? rows[0].reset_weekly_day : 1;
-    const nextWeekly = getNextWeeklyReset(day, new Date(now));
+    if (!rows.length) throw new Error('服务商不存在');
+    const nextWeekly = getNextWeeklyReset(rows[0].reset_weekly_day, new Date(now));
 
     const success = db.run(
       'UPDATE ai_providers SET used_weekly = 0, reset_weekly_at = ?, updated_at = ? WHERE id = ?;',
@@ -572,24 +503,13 @@ export function registerHandlers(
   });
 
   handle('profile:update', async (profile: any) => {
-    const now = new Date().toISOString();
-    const success = db.run(
-      `UPDATE user_profile SET
-        avatar = ?, nickname = ?, profession = ?, bio = ?, contact = ?,
-        links = ?, custom_fields = ?, updated_at = ?
-      WHERE id = 'current_user';`,
-      [
-        profile.avatar || '👨‍💻',
-        profile.nickname || '工作台主人',
-        profile.profession || '',
-        profile.bio || '',
-        profile.contact || '',
-        JSON.stringify(profile.links || []),
-        JSON.stringify(profile.custom_fields || []),
-        now,
-      ]
-    );
-    return { success };
+    const values = {...profile};
+    if (profile.avatar !== undefined) values.avatar = profile.avatar || '👨‍💻';
+    if (profile.nickname !== undefined) values.nickname = profile.nickname || '工作台主人';
+    if (profile.links !== undefined) values.links = encodeRecordList('links', profile.links);
+    if (profile.custom_fields !== undefined) values.custom_fields = encodeRecordList('custom_fields', profile.custom_fields);
+    return updateRecord('user_profile','current_user',values,['avatar','nickname','profession','bio','contact','links','custom_fields'],
+      new Date().toISOString());
   });
 
   // ================= SETTINGS =================
@@ -599,9 +519,15 @@ export function registerHandlers(
     const r = rows[0];
     return {
       ...r,
+      wallpaper_crop: readWallpaperCrop(r.wallpaper_crop),
       minimize_to_tray: Boolean(r.minimize_to_tray),
       close_to_tray: Boolean(r.close_to_tray),
       launch_at_startup: Boolean(r.launch_at_startup),
+      startup_silent_to_tray: Boolean(r.startup_silent_to_tray),
+      smart_glass: Boolean(r.smart_glass),
+      wallpaper_accent: Boolean(r.wallpaper_accent),
+      lightweight: Boolean(r.lightweight),
+      finance_private: Boolean(r.finance_private),
       notify_system: Boolean(r.notify_system),
       has_cleared_demo_data: Boolean(r.has_cleared_demo_data),
       auto_backup: Boolean(r.auto_backup),
@@ -611,33 +537,84 @@ export function registerHandlers(
     };
   });
 
-  handle('settings:update', async (settings: any) => {
-    const now = new Date().toISOString();
-    const fields = [
-      'theme', 'font_size', 'accent_color', 'default_page',
-      'minimize_to_tray', 'close_to_tray', 'launch_at_startup',
-      'notify_system', 'notify_lead_days', 'auto_backup', 'backup_retention_days'
-    ];
-    const sets: string[] = ['updated_at = ?'];
-    const params: any[] = [now];
+  async function discardReplacedWallpaper(old: string, current: string) {
+    if (old === current || !mediaName.test(old)) return;
+    try { await desktop.discardWallpaper(old); }
+    catch (error) { console.warn('新壁纸已保存，旧壁纸文件暂未移除', error); }
+  }
 
-    for (const key of fields) {
-      if (settings[key] !== undefined) {
-        sets.push(`${key} = ?`);
-        if (key === 'notify_lead_days') {
-          params.push(JSON.stringify(settings[key]));
-        } else if (typeof settings[key] === 'boolean') {
-          params.push(settings[key] ? 1 : 0);
-        } else {
-          params.push(settings[key]);
-        }
+  async function applyWallpaper(name: string, crop: WallpaperCrop | null) {
+    const [{ wallpaper }] = db.query("SELECT wallpaper FROM app_settings WHERE id='settings'");
+    updateRecord('app_settings', 'settings', { wallpaper: name, wallpaper_crop: crop ? JSON.stringify(crop) : '' },
+      ['wallpaper', 'wallpaper_crop'], new Date().toISOString());
+    await discardReplacedWallpaper(wallpaper, name);
+  }
+
+  let wallpaperDraft: string | null = null;
+  async function discardDraft(name: string) {
+    try { await desktop.discardWallpaper(name); }
+    catch (error) { console.warn('壁纸预览文件将在下次启动时清理', error); }
+  }
+
+  handle('settings:importWallpaper', async (preview = false) => {
+    const name = await desktop.chooseWallpaper(preview === true);
+    if (!name) return null;
+    return inSettingsOrder(async () => {
+      if (preview === true) {
+        if (!wallpaperDraftName.test(name)) throw new Error('壁纸预览文件无效');
+        if (wallpaperDraft) await discardDraft(wallpaperDraft);
+        wallpaperDraft = name;
+      } else {
+        checkAppearance({ wallpaper: name });
+        try { await applyWallpaper(name, null); }
+        catch (error) { await desktop.discardWallpaper(name); throw error; }
       }
-    }
-    params.push('settings');
-    const success = db.run(`UPDATE app_settings SET ${sets.join(', ')} WHERE id = ?;`, params, true);
-    setTimeout(onSettingsChange, 0);
-    return { success };
+      return name;
+    });
   });
+
+  handle('settings:finishWallpaperDraft', async (draft: string, crop: unknown) => inSettingsOrder(async () => {
+    if (!wallpaperDraft || draft !== wallpaperDraft) throw new Error('壁纸预览已失效，请重新导入');
+    if (crop !== null) {
+      if (!isWallpaperCrop(crop)) throw new Error('壁纸裁切参数无效');
+      const name = await desktop.copyWallpaperDraft(draft);
+      try { await applyWallpaper(name, crop); }
+      catch (error) { await desktop.discardWallpaper(name); throw error; }
+    }
+    wallpaperDraft = null;
+    await discardDraft(draft);
+    return { success: true };
+  }));
+
+  handle('settings:update', async settings => inSettingsOrder(async () => {
+    checkAppearance(settings);
+    const [previous] = db.query("SELECT * FROM app_settings WHERE id='settings'");
+    const values = {...settings};
+    if (settings.wallpaper_crop != null && !mediaName.test(settings.wallpaper ?? previous.wallpaper))
+      throw new Error('请先选择本地壁纸');
+    if (settings.wallpaper_crop !== undefined || (settings.wallpaper !== undefined && settings.wallpaper !== previous.wallpaper))
+      values.wallpaper_crop = settings.wallpaper_crop ? JSON.stringify(settings.wallpaper_crop) : '';
+    if (settings.notify_lead_days !== undefined) values.notify_lead_days = encodeLeadDays(settings.notify_lead_days);
+    const fields = ['theme','font_size','accent_color','default_page','sidebar_mode','notify_lead_days','backup_retention_days',
+      'minimize_to_tray','close_to_tray','launch_at_startup','startup_silent_to_tray','notify_system','auto_backup','finance_private',
+      ...Object.keys(appearanceDefaults)];
+    for (const key of fields) if (typeof values[key] === 'boolean') values[key] = Number(values[key]);
+    const changes = fields.filter(key => values[key] !== undefined && values[key] !== previous[key]);
+    if (!changes.length) return {success:true};
+    const syncStartup = changes.includes('launch_at_startup');
+    if (syncStartup) await desktop.configureStartup(Boolean(settings.launch_at_startup));
+    try { updateRecord('app_settings', 'settings', values, changes, new Date().toISOString()); }
+    catch (error) {
+      if (syncStartup) await desktop.configureStartup(Boolean(previous.launch_at_startup));
+      throw error;
+    }
+    if (settings.wallpaper !== undefined) await discardReplacedWallpaper(previous.wallpaper, settings.wallpaper);
+    if (['minimize_to_tray','close_to_tray','launch_at_startup','startup_silent_to_tray'].some(k => changes.includes(k)))
+      setTimeout(onDesktopChange, 0, 'settings');
+    else if (['notify_system','notify_lead_days','auto_backup','backup_retention_days'].some(k => changes.includes(k)))
+      setTimeout(onDesktopChange, 0, 'maintenance');
+    return { success: true };
+  }));
 
   handle('settings:clearDemoData', async () => {
     return db.clearDemoData();
@@ -650,14 +627,14 @@ export function registerHandlers(
   // ================= GLOBAL SEARCH =================
   handle('search:global', async (query: string) => {
     if (!query || query.trim() === '') return [];
-    const term = `%${query.trim()}%`;
+    const term = searchTerm(query);
     const results: any[] = [];
 
     // Search tasks
     const tasks = db.query(
-      `SELECT id, title, description, category, tags, plan_date, status
+      `SELECT id, title, description, category, tags, plan_date, status, is_archived
        FROM tasks
-       WHERE is_deleted = 0 AND (title LIKE ? OR description LIKE ? OR tags LIKE ?)
+       WHERE is_deleted = 0 AND (title LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
        LIMIT 15;`,
       [term, term, term]
     );
@@ -666,7 +643,7 @@ export function registerHandlers(
         id: t.id,
         type: 'task',
         title: t.title,
-        subtitle: `任务 · ${t.category} (${t.status === 'completed' ? '已完成' : '待办'})`,
+        subtitle: `任务 · ${t.category} (${t.status === 'completed' ? '已完成' : t.status === 'in_progress' ? '进行中' : '待办'})${t.is_archived ? ' · 已归档' : ''}`,
         content: t.description || '',
         date: t.plan_date,
         targetPage: 'tasks',
@@ -677,7 +654,7 @@ export function registerHandlers(
     const notes = db.query(
       `SELECT id, title, content, category, updated_at
        FROM notes
-       WHERE is_deleted = 0 AND (title LIKE ? OR content LIKE ? OR tags LIKE ?)
+       WHERE is_deleted = 0 AND (title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
        LIMIT 15;`,
       [term, term, term]
     );
@@ -697,7 +674,7 @@ export function registerHandlers(
     const family = db.query(
       `SELECT id, name, relationship, is_anniversary, notes
        FROM family_members
-       WHERE name LIKE ? OR relationship LIKE ? OR notes LIKE ?
+       WHERE name LIKE ? ESCAPE '!' OR relationship LIKE ? ESCAPE '!' OR notes LIKE ? ESCAPE '!'
        LIMIT 10;`,
       [term, term, term]
     );
@@ -714,9 +691,9 @@ export function registerHandlers(
 
     // Search AI providers
     const aiList = db.query(
-      `SELECT id, name, model_name, notes, website_url
+      `SELECT id, name, provider_type, model_name, notes, website_url
        FROM ai_providers
-       WHERE name LIKE ? OR model_name LIKE ? OR notes LIKE ?
+       WHERE name LIKE ? ESCAPE '!' OR model_name LIKE ? ESCAPE '!' OR notes LIKE ? ESCAPE '!'
        LIMIT 10;`,
       [term, term, term]
     );
@@ -724,29 +701,39 @@ export function registerHandlers(
       results.push({
         id: a.id,
         type: 'ai',
-        title: a.name,
+        title: displayAIProviderName(a.provider_type, a.name),
         subtitle: `AI 控制台 · ${a.model_name || '大模型供应商'}`,
         content: a.notes || (a.website_url ? `官网: ${a.website_url}` : ''),
         targetPage: 'ai-console',
       });
     }
 
+    for (const a of db.query("SELECT id,name FROM finance_accounts WHERE name LIKE ? ESCAPE '!' OR last_four LIKE ? ESCAPE '!' LIMIT 15",[term,term])) {
+      results.push({id:'account/'+a.id,type:'account',title:a.name,subtitle:'记账本 · 账户',content:'',targetPage:'ledger'});
+    }
+    for (const row of db.query(`SELECT t.*,a.name AS account_name FROM finance_transactions t
+      JOIN finance_accounts a ON a.id=t.account_id LEFT JOIN finance_accounts b ON b.id=t.to_account_id
+      WHERE t.note LIKE ? ESCAPE '!' OR t.category LIKE ? ESCAPE '!' OR t.merchant LIKE ? ESCAPE '!' OR a.name LIKE ? ESCAPE '!' OR b.name LIKE ? ESCAPE '!'
+      ORDER BY t.day DESC,t.rowid DESC LIMIT 25`,[term,term,term,term,term])) {
+      results.push({id:'entry/'+row.id,type:'transaction',title:row.merchant || row.note || row.category || '账户转账',
+        subtitle:[row.day,row.category || '转账',row.account_name].join(' · '),content:row.note,targetPage:'ledger'});
+    }
     return results;
   });
 
   // ================= BACKUP & RESTORE =================
-  handle('backup:exportDialog', async () => {
+  handle('backup:exportDialog', async (format: 'full'|'database' = 'database') => {
     const today = formatDateYMD(new Date());
-    const choice = await desktop.chooseExport(`workbench_backup_${today}.db`);
-    if (!choice) return { success: false, message: '操作已取消' };
-    return { ...db.exportBackup(choice.token), filePath: choice.path };
+    const choice = await desktop.chooseExport(`workbench_backup_${today}.${format==='full'?'workbench.zip':'db'}`);
+    if (!choice) return { success: false, canceled: true, message: '操作已取消' };
+    return { ...db.exportBackup(choice.token,format==='full'), filePath: choice.path };
   });
 
   handle('backup:importDialog', async () => {
     const choice = await desktop.chooseImport();
-    if (!choice) return { success: false, message: '操作已取消' };
-    const res = db.restoreBackup(choice.token);
-    if (res.success) setTimeout(onSettingsChange, 0);
+    if (!choice) return { success: false, canceled: true, message: '操作已取消' };
+    const res = await inSettingsOrder(() => db.restoreBackup(choice.token,/\.zip$/i.test(choice.path)));
+    if (res.success) setTimeout(onDesktopChange, 0, 'settings');
     return res;
   });
 

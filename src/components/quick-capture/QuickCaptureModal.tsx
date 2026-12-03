@@ -5,7 +5,7 @@ import { Dialog } from '../common/Dialog';
 import { formatDateYMD } from '../../lib/lunar';
 
 export function QuickCaptureModal() {
-  const { quickCaptureOpen, setQuickCaptureOpen, refreshNotes, refreshTasks, showToast } = useWorkbench();
+  const { quickCaptureOpen, setQuickCaptureOpen, openRecord, refreshNotes, refreshTasks, showToast } = useWorkbench();
   const [type, setType] = useState<'note' | 'task'>('note');
   const [content, setContent] = useState('');
   const [pending, setPending] = useState(false);
@@ -53,6 +53,7 @@ export function QuickCaptureModal() {
         <div className="tab-bar">
           <button type="button" aria-pressed={type === 'note'} onClick={() => setType('note')} disabled={pending}><NotebookPen size={16} />随手记</button>
           <button type="button" aria-pressed={type === 'task'} onClick={() => setType('task')} disabled={pending}><ClipboardList size={16} />今日任务</button>
+          <button type="button" disabled={pending} onClick={async () => { if (await openRecord('ledger','new')) close(); }}>记一笔</button>
         </div>
         <textarea data-initial-focus rows={5} aria-label="记录内容" value={content} disabled={pending}
           onChange={event => setContent(event.target.value)}

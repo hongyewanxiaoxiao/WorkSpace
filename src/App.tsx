@@ -1,5 +1,7 @@
 import React from 'react';
+import type {AppSettings} from './types';
 import { WorkbenchProvider, useWorkbench } from './contexts/WorkbenchContext';
+import { ToastProvider } from './components/common/Toast';
 import { AppLayout } from './components/layout/AppLayout';
 import { DashboardPage } from './pages/DashboardPage';
 import { TasksPage } from './pages/TasksPage';
@@ -8,6 +10,9 @@ import { FamilyPage } from './pages/FamilyPage';
 import { AIConsolePage } from './pages/AIConsolePage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SettingsPage } from './pages/SettingsPage';
+
+import { AppearanceProvider } from './appearance/Appearance';
+import { LedgerPage } from './pages/LedgerPage';
 
 const PageRenderer: React.FC = () => {
   const { currentTab } = useWorkbench();
@@ -19,6 +24,8 @@ const PageRenderer: React.FC = () => {
       return <TasksPage />;
     case 'notes':
       return <NotesPage />;
+    case 'ledger':
+      return <LedgerPage />;
     case 'family':
       return <FamilyPage />;
     case 'ai-console':
@@ -32,12 +39,12 @@ const PageRenderer: React.FC = () => {
   }
 };
 
-export const App: React.FC = () => {
+export const App = ({initialSettings}:{initialSettings: AppSettings | null}) => {
   return (
-    <WorkbenchProvider>
-      <AppLayout>
+    <ToastProvider><WorkbenchProvider initial={initialSettings}>
+      <AppearanceProvider><AppLayout>
         <PageRenderer />
-      </AppLayout>
-    </WorkbenchProvider>
+      </AppLayout></AppearanceProvider>
+    </WorkbenchProvider></ToastProvider>
   );
 };

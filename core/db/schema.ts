@@ -182,6 +182,53 @@ export const MIGRATIONS: Migration[] = [
         PRIMARY KEY (member_id, occurrence_date, lead_days)
       );
     `
+  },
+  {
+    version: 4,
+    name: 'glass_workspace_and_ledger',
+    sql: `
+      ALTER TABLE app_settings ADD COLUMN startup_silent_to_tray INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE app_settings ADD COLUMN wallpaper TEXT NOT NULL DEFAULT 'lake';
+      ALTER TABLE app_settings ADD COLUMN wallpaper_visibility INTEGER NOT NULL DEFAULT 82;
+      ALTER TABLE app_settings ADD COLUMN wallpaper_blur INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE app_settings ADD COLUMN glass_opacity INTEGER NOT NULL DEFAULT 68;
+      ALTER TABLE app_settings ADD COLUMN glass_blur INTEGER NOT NULL DEFAULT 18;
+      ALTER TABLE app_settings ADD COLUMN smart_glass INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE app_settings ADD COLUMN wallpaper_accent INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE app_settings ADD COLUMN lightweight INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE app_settings ADD COLUMN finance_private INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE finance_accounts (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, icon TEXT NOT NULL,
+        color TEXT NOT NULL, opening_cents INTEGER NOT NULL, limit_cents INTEGER NOT NULL DEFAULT 0,
+        included INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0,
+        last_four TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE finance_transactions (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('income','expense','transfer')),
+        account_id TEXT NOT NULL REFERENCES finance_accounts(id),
+        to_account_id TEXT REFERENCES finance_accounts(id),
+        amount_cents INTEGER NOT NULL CHECK(typeof(amount_cents)='integer' AND amount_cents>0),
+        day TEXT NOT NULL, category TEXT NOT NULL, merchant TEXT NOT NULL, note TEXT NOT NULL,
+        CHECK((kind='transfer' AND to_account_id IS NOT NULL AND to_account_id<>account_id)
+          OR (kind<>'transfer' AND to_account_id IS NULL))
+      );
+      CREATE INDEX finance_day ON finance_transactions(day);
+      CREATE INDEX finance_source ON finance_transactions(account_id);
+      CREATE INDEX finance_destination ON finance_transactions(to_account_id);
+      CREATE TABLE finance_categories (kind TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(kind,name));
+      CREATE TABLE finance_budgets (month TEXT PRIMARY KEY, amount_cents INTEGER NOT NULL CHECK(amount_cents>0));
+    `
+  },
+  {
+    version: 5,
+    name: 'sidebar_preference',
+    sql: "ALTER TABLE app_settings ADD COLUMN sidebar_mode TEXT NOT NULL DEFAULT 'auto' CHECK(sidebar_mode IN ('auto','expanded','compact'));"
+  },
+  {
+    version: 6,
+    name: 'wallpaper_crop',
+    sql: "ALTER TABLE app_settings ADD COLUMN wallpaper_crop TEXT NOT NULL DEFAULT '';"
   }
 ];
 

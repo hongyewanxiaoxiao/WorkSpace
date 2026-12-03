@@ -1,3 +1,6 @@
+import type { AccountInput, Book, EntryInput } from './finance';
+import type { WallpaperCrop } from './appearance';
+
 interface WorkbenchTransport {
   invoke(channel: string, ...args: unknown[]): Promise<any>;
   onBeforeClose(handler: () => Promise<boolean>): () => void;
@@ -5,13 +8,44 @@ interface WorkbenchTransport {
 }
 
 export function createWorkbenchAPI(transport: WorkbenchTransport) {
-  async function mutate(channel: string, ...args: unknown[]) {
+  const pendingWrites = new Set<Promise<boolean>>();
+  const draftSavers = new Set<() => Promise<boolean>>();
+  let failedWrites = 0;
+
+  function track(request: Promise<any>) {
+    const settled = request.then(value => value?.success !== false || value?.canceled === true, () => false);
+    pendingWrites.add(settled);
+    void settled.then(saved => {
+      if (!saved) failedWrites++;
+      pendingWrites.delete(settled);
+    });
+    return request;
+  }
+
+  transport.onBeforeClose(async () => {
+    const failuresAtStart = failedWrites;
+    const drafts = await Promise.allSettled([...draftSavers].map(save => Promise.resolve().then(save)));
+    // A draft or another finishing write may submit more work during this close attempt.
+    while (pendingWrites.size) await Promise.all(pendingWrites);
+    return failuresAtStart === failedWrites && drafts.every(result => result.status === 'fulfilled' && result.value);
+  });
+
+  async function checked(channel: string, ...args: unknown[]) {
     const result = await transport.invoke(channel, ...args);
     if (!result?.success) throw new Error(result?.message || '操作未完成，请重试');
     return result;
   }
+  const mutate = (channel: string, ...args: unknown[]) => track(checked(channel, ...args));
+  const write = (channel: string, ...args: unknown[]) => track(transport.invoke(channel, ...args));
 
   return {
+    ledger: {
+      get: (): Promise<Book> => transport.invoke('ledger:get'),
+      saveAccount: (id: string | null, item: AccountInput) => mutate('ledger:account', id, item),
+      saveEntry: (id: string | null, item: EntryInput) => mutate('ledger:entry', id, item),
+      deleteEntry: (id: string) => mutate('ledger:delete', id),
+      setBudget: (month: string, amount: number) => mutate('ledger:budget', month, amount),
+    },
     tasks: {
       getAll: (filters?: any) => transport.invoke('task:getAll', filters),
       create: (task: any) => mutate('task:create', task),
@@ -49,21 +83,27 @@ export function createWorkbenchAPI(transport: WorkbenchTransport) {
     settings: {
       get: () => transport.invoke('settings:get'),
       update: (settings: any) => mutate('settings:update', settings),
-      clearDemoData: () => transport.invoke('settings:clearDemoData'),
-      resetAll: () => transport.invoke('settings:resetAll'),
+      importWallpaper: (preview = false): Promise<string | null> => write('settings:importWallpaper', preview),
+      finishWallpaperDraft: (name: string, crop: WallpaperCrop | null): Promise<{success: true}> =>
+        mutate('settings:finishWallpaperDraft', name, crop),
+      clearDemoData: () => write('settings:clearDemoData'),
+      resetAll: () => write('settings:resetAll'),
     },
     search: {
       global: (query: string) => transport.invoke('search:global', query),
     },
     backup: {
-      exportDialog: () => transport.invoke('backup:exportDialog'),
-      importDialog: () => transport.invoke('backup:importDialog'),
+      exportDialog: (format: 'database' | 'full' = 'database') => write('backup:exportDialog',format),
+      importDialog: () => write('backup:importDialog'),
     },
     system: {
       openUserDataDir: () => transport.invoke('system:openUserDataDir'),
-      openExternal: (url: string) => mutate('system:openExternal', url),
+      openExternal: (url: string) => checked('system:openExternal', url),
       notify: (title: string, body: string) => transport.invoke('system:notify', title, body),
-      onBeforeClose: transport.onBeforeClose,
+      onBeforeClose: (save: () => Promise<boolean>) => {
+        draftSavers.add(save);
+        return () => { draftSavers.delete(save); };
+      },
       onMaintenance: transport.onMaintenance,
     },
   };

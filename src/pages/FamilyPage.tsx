@@ -1,3 +1,5 @@
+import { Picker, SuggestInput } from '../components/common/Picker';
+import { Checkbox } from '../components/common/Checkbox';
 import React, { useState, useMemo, useEffect } from 'react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { FamilyMember } from '../types';
@@ -20,9 +22,13 @@ import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Dialog } from '../components/common/Dialog';
 import { EmptyState } from '../components/common/EmptyState';
 import { LUNAR_MONTHS, LUNAR_DAYS, previewConversion } from '../lib/lunar';
+import { nextOccurrence } from '../../core/lib/lunar';
+
+const upcoming = (item: FamilyMember) => item.days_remaining !== undefined && item.days_remaining >= 0 && item.days_remaining <= 14;
+const daysLabel = (days: number) => days < 0 ? `已过 ${-days} 天` : days ? `还有 ${days} 天` : '今天';
 
 export const FamilyPage: React.FC = () => {
-  const { familyMembers, refreshFamily, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
+  const { settings, familyMembers, refreshFamily, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
 
   // Filter
   const [filterType, setFilterType] = useState<'all' | 'upcoming' | 'lunar' | 'solar' | 'birthday' | 'anniversary'>('all');
@@ -41,20 +47,28 @@ export const FamilyPage: React.FC = () => {
   const [formCalendarType, setFormCalendarType] = useState<'lunar' | 'solar'>('lunar');
   const [formMonth, setFormMonth] = useState(8);
   const [formDay, setFormDay] = useState(15);
+  const maxDay = formCalendarType === 'lunar' ? 30 : new Date(2000, formMonth, 0).getDate();
+  const day = Math.min(formDay, maxDay);
   const [formBirthYear, setFormBirthYear] = useState<string>(''); // string for easy empty check
   const [formIsLeapMonth, setFormIsLeapMonth] = useState(0);
   const [formRepeatYearly, setFormRepeatYearly] = useState(1);
+  const [inheritReminders, setInheritReminders] = useState(true);
+  const defaultDays = settings?.notify_lead_days ?? [7,3,1,0];
   const [formRemindDays, setFormRemindDays] = useState<number[]>([7, 1, 0]);
   const [formNotes, setFormNotes] = useState('');
+  // A historical one-time record can carry its occurrence year in created_at without a known birth year.
+  const legacyYear = useMemo(() => editingItem?.repeat_yearly === 0 && !editingItem.birth_year
+    ? nextOccurrence({ ...editingItem, calendar_type: formCalendarType }, new Date()).year : null, [editingItem, formCalendarType]);
 
   // Relationships presets
   const relationshipPresets = ['母亲', '父亲', '伴侣', '孩子', '祖父', '祖母', '兄弟姐妹', '好友', '重要伙伴', '其他'];
 
   // Filter items
   const filteredList = useMemo(() => {
+    const term = searchQuery.trim().toLowerCase();
     return familyMembers.filter((item) => {
       if (filterType === 'upcoming') {
-        if (item.days_remaining === undefined || item.days_remaining > 14) return false;
+        if (!upcoming(item)) return false;
       } else if (filterType === 'lunar') {
         if (item.calendar_type !== 'lunar') return false;
       } else if (filterType === 'solar') {
@@ -65,8 +79,7 @@ export const FamilyPage: React.FC = () => {
         if (!item.is_anniversary) return false;
       }
 
-      if (searchQuery.trim()) {
-        const term = searchQuery.toLowerCase();
+      if (term) {
         const matchName = item.name.toLowerCase().includes(term);
         const matchRel = item.relationship.toLowerCase().includes(term);
         const matchNotes = (item.notes || '').toLowerCase().includes(term);
@@ -91,7 +104,8 @@ export const FamilyPage: React.FC = () => {
     setFormBirthYear('');
     setFormIsLeapMonth(0);
     setFormRepeatYearly(1);
-    setFormRemindDays([7, 1, 0]);
+    setInheritReminders(true);
+    setFormRemindDays(defaultDays);
     setFormNotes('');
     setModalOpen(true);
   };
@@ -108,7 +122,8 @@ export const FamilyPage: React.FC = () => {
     setFormBirthYear(item.birth_year ? String(item.birth_year) : '');
     setFormIsLeapMonth(item.is_leap_month);
     setFormRepeatYearly(item.repeat_yearly);
-    setFormRemindDays(item.remind_days || [7, 1, 0]);
+    setInheritReminders(item.remind_days === null);
+    setFormRemindDays(item.remind_days ?? defaultDays);
     setFormNotes(item.notes || '');
     setModalOpen(true);
   };
@@ -128,12 +143,15 @@ export const FamilyPage: React.FC = () => {
 
   // Live conversion preview calculation
   const livePreview = useMemo(() => {
+    if (!modalOpen || (!formRepeatYearly && !formBirthYear && !legacyYear)) return null;
     try {
       const bYear = formBirthYear.trim() ? parseInt(formBirthYear.trim(), 10) : null;
       return previewConversion({
         calendar_type: formCalendarType,
         month: formMonth,
-        day: formDay,
+        day,
+        is_anniversary: formIsAnniversary,
+        created_at: editingItem?.created_at,
         birth_year: bYear,
         is_leap_month: formIsLeapMonth,
         repeat_yearly: formRepeatYearly,
@@ -141,7 +159,7 @@ export const FamilyPage: React.FC = () => {
     } catch {
       return null;
     }
-  }, [formCalendarType, formMonth, formDay, formBirthYear, formIsLeapMonth, formRepeatYearly]);
+  }, [modalOpen, formCalendarType, formMonth, day, formBirthYear, formIsLeapMonth, formRepeatYearly, formIsAnniversary, editingItem, legacyYear]);
 
   // Save Item
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -160,11 +178,11 @@ export const FamilyPage: React.FC = () => {
       is_anniversary: formIsAnniversary,
       calendar_type: formCalendarType,
       month: Number(formMonth),
-      day: Number(formDay),
+      day,
       birth_year: birthYear,
-      is_leap_month: formIsLeapMonth,
+      is_leap_month: formCalendarType === 'lunar' ? formIsLeapMonth : 0,
       repeat_yearly: formRepeatYearly,
-      remind_days: formRemindDays,
+      remind_days: inheritReminders ? null : formRemindDays,
       notes: formNotes.trim(),
     };
 
@@ -217,13 +235,13 @@ export const FamilyPage: React.FC = () => {
       {/* Filters */}
       <div className="surface p-3.5 flex flex-col sm:flex-row items-center justify-between gap-3">
         {/* Tabs */}
-        <div className="flex items-center gap-1 text-xs flex-wrap">
+        <div data-tabs className="flex items-center gap-1 text-xs flex-wrap">
           {[
             { id: 'all', label: '全部', count: familyMembers.length },
             {
               id: 'upcoming',
               label: '14天内临近',
-              count: familyMembers.filter((f) => f.days_remaining !== undefined && f.days_remaining <= 14).length,
+              count: familyMembers.filter(upcoming).length,
               highlight: true,
             },
             {
@@ -249,21 +267,22 @@ export const FamilyPage: React.FC = () => {
           ].map((tab) => (
             <button
               key={tab.id}
+              aria-pressed={filterType === tab.id}
               onClick={() => setFilterType(tab.id as any)}
               className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
                 filterType === tab.id
-                  ? 'bg-rose-50 text-rose-700 font-semibold shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-50'
+                  ? 'bg-danger-soft text-danger-ink font-semibold shadow-xs'
+                  : 'text-secondary hover:bg-wash'
               }`}
             >
               <span>{tab.label}</span>
               <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                className={`text-xs px-1.5 py-0.2 rounded-full font-bold ${
                   tab.highlight && tab.count > 0
-                    ? 'bg-rose-100 text-rose-800'
+                    ? 'bg-danger-soft text-danger-ink'
                     : filterType === tab.id
-                    ? 'bg-rose-200/60 text-rose-900'
-                    : 'bg-slate-100 text-slate-500'
+                    ? 'bg-danger-soft text-danger-ink'
+                    : 'bg-wash text-secondary'
                 }`}
               >
                 {tab.count}
@@ -279,7 +298,7 @@ export const FamilyPage: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索姓名、农历、生肖、礼物..."
-            className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+            className="w-full bg-wash border border-stroke rounded-lg px-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-danger-line"
           />
         </div>
       </div>
@@ -305,25 +324,25 @@ export const FamilyPage: React.FC = () => {
             return (
               <div
                 key={item.id}
-                className={`bg-white rounded-xl border p-4 shadow-sm flex flex-col justify-between transition-all hover:shadow-md ${
+                className={`bg-pane rounded-xl border p-4 shadow-sm flex flex-col justify-between transition-colors hover:shadow-md ${
                   isToday
-                    ? 'border-rose-400 ring-2 ring-rose-200 bg-rose-50/20'
+                    ? 'border-danger-line ring-2 ring-danger-line bg-danger-soft'
                     : isUrgent
-                    ? 'border-amber-300'
-                    : 'border-slate-200/80 hover:border-slate-300'
+                    ? 'border-warning-line'
+                    : 'border-stroke hover:border-stroke'
                 }`}
               >
                 <div>
                   {/* Top line */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center font-bold text-base shrink-0 shadow-inner">
+                      <div className="w-10 h-10 rounded-full bg-danger-soft text-danger-ink flex items-center justify-center font-bold text-base shrink-0 shadow-inner">
                         {item.is_anniversary ? '💍' : '🎂'}
                       </div>
                       <div>
                         <div className="flex items-center gap-1.5">
-                          <h3 className="text-sm font-bold text-slate-800">{item.name}</h3>
-                          <span className="text-[11px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-medium">
+                          <h3 className="text-sm font-bold text-ink">{item.name}</h3>
+                          <span className="text-xs px-1.5 py-0.2 rounded bg-wash text-secondary font-medium">
                             {item.relationship}
                           </span>
                         </div>
@@ -331,17 +350,17 @@ export const FamilyPage: React.FC = () => {
                         {/* Calendar Badge & Festival */}
                         <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                           {isLunar ? (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-warning-soft text-warning-ink border border-warning-line">
                               🏮 农历
                             </span>
                           ) : (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-sky-soft text-sky-ink border border-sky-line">
                               ☀️ 公历
                             </span>
                           )}
 
                           {item.festival && (
-                            <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-danger-soft text-danger-ink border border-danger-line">
                               🏮 {item.festival}
                             </span>
                           )}
@@ -354,57 +373,57 @@ export const FamilyPage: React.FC = () => {
                       <span
                         className={`inline-block px-2.5 py-0.8 rounded-full text-xs font-bold ${
                           isToday
-                            ? 'bg-rose-500 text-white animate-pulse shadow-sm'
+                            ? 'bg-danger-solid text-onsolid animate-pulse shadow-sm'
                             : isUrgent
-                            ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                            : 'bg-slate-100 text-slate-700'
+                            ? 'bg-warning-soft text-warning-ink border border-warning-line'
+                            : 'bg-wash text-ink'
                         }`}
                       >
-                        {isToday ? '🎉 就是今天！' : `还有 ${item.days_remaining} 天`}
+                        {isToday ? '🎉 就是今天！' : daysLabel(item.days_remaining ?? 0)}
                       </span>
                     </div>
                   </div>
 
                   {/* Date details box */}
-                  <div className="mt-3.5 bg-slate-50/80 rounded-xl p-3 space-y-2 text-xs text-slate-600 border border-slate-100">
+                  <div className="mt-3.5 bg-wash rounded-xl p-3 space-y-2 text-xs text-secondary border border-rule">
                     {/* Primary Date Highlight */}
                     <div className="flex items-baseline justify-between">
-                      <span className="text-slate-400 font-medium">设定日期：</span>
-                      <span className="font-bold text-slate-900 text-sm">
+                      <span className="text-secondary font-medium">设定日期：</span>
+                      <span className="font-bold text-ink text-sm">
                         {item.formatted_date}
                       </span>
                     </div>
 
                     {/* Next Celebration Date with weekday */}
                     <div className="flex items-baseline justify-between">
-                      <span className="text-slate-400 font-medium">下一次庆祝：</span>
+                      <span className="text-secondary font-medium">{item.repeat_yearly ? '下一次庆祝' : '活动日期'}：</span>
                       <div className="text-right">
-                        <span className="font-mono font-bold text-blue-700">
+                        <span className="font-mono font-bold text-action-ink">
                           {item.next_date}
                         </span>
-                        <span className="text-[11px] text-slate-500 ml-1">
+                        <span className="text-xs text-secondary ml-1">
                           ({item.next_weekday})
                         </span>
                       </div>
                     </div>
 
                     {/* Dual Calendar Counterpart */}
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-200/50">
+                    <div className="flex items-center justify-between text-xs text-secondary pt-1 border-t border-stroke">
                       <span>{isLunar ? '农历年干支：' : '农历对应：'}</span>
-                      <span className="font-medium text-slate-700">
+                      <span className="font-medium text-ink">
                         {isLunar ? item.next_lunar_full : item.next_lunar_date}
                       </span>
                     </div>
 
                     {/* Shengxiao & Age if birth year provided */}
                     {(item.shengxiao || (item.upcoming_age !== null && item.upcoming_age !== undefined)) && (
-                      <div className="flex items-center justify-between text-xs bg-amber-50/70 border border-amber-200/60 rounded-lg px-2 py-1 text-amber-900 font-medium">
+                      <div className="flex items-center justify-between text-xs bg-warning-soft border border-warning-line rounded-lg px-2 py-1 text-warning-ink font-medium">
                         <span>
                           🐾 属相：属{item.shengxiao || '未知'}
                           {item.ganzhi ? ` (${item.birth_year}年·${item.ganzhi}年)` : item.birth_year ? ` (${item.birth_year}年)` : ''}
                         </span>
                         {item.upcoming_age !== null && item.upcoming_age !== undefined && (
-                          <span className="text-rose-600 font-bold">
+                          <span className="text-danger-ink font-bold">
                             满 {item.upcoming_age} 周岁
                           </span>
                         )}
@@ -413,7 +432,7 @@ export const FamilyPage: React.FC = () => {
 
                     {/* Rule calibration note if any */}
                     {item.rule_note && (
-                      <div className="text-[10px] text-amber-700 bg-amber-50 p-1.5 rounded flex items-center gap-1">
+                      <div className="text-xs text-warning-ink bg-warning-soft p-1.5 rounded flex items-center gap-1">
                         <AlertCircle className="w-3 h-3 shrink-0" />
                         <span>{item.rule_note}</span>
                       </div>
@@ -422,9 +441,9 @@ export const FamilyPage: React.FC = () => {
 
                   {/* Notes & Gifts */}
                   {item.notes && (
-                    <div className="mt-2.5 text-xs text-slate-600 bg-amber-50/50 border border-amber-200/50 p-2.5 rounded-lg leading-relaxed">
-                      <span className="font-bold text-amber-900 block mb-0.5 flex items-center gap-1">
-                        <Gift className="w-3.5 h-3.5 text-amber-600" />
+                    <div className="mt-2.5 text-xs text-secondary bg-warning-soft border border-warning-line p-2.5 rounded-lg leading-relaxed">
+                      <span className="font-bold text-warning-ink block mb-0.5 flex items-center gap-1">
+                        <Gift className="w-3.5 h-3.5 text-warning-ink" />
                         <span>喜好与礼物清单：</span>
                       </span>
                       {item.notes}
@@ -433,24 +452,24 @@ export const FamilyPage: React.FC = () => {
                 </div>
 
                 {/* Footer action buttons */}
-                <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
+                <div className="mt-3 pt-2.5 border-t border-rule flex items-center justify-between text-xs text-secondary">
                   <div className="flex items-center gap-1">
-                    <Bell className="w-3.5 h-3.5 text-slate-400" />
-                    <span>提前: {(item.remind_days || [7, 1, 0]).join(' / ')} 天</span>
+                    <Bell className="w-3.5 h-3.5 text-secondary" />
+                    <span>{(item.remind_days ?? defaultDays).length ? '提前 '+(item.remind_days ?? defaultDays).join(' / ')+' 天' : '关闭提醒'}</span>
                   </div>
 
                   <div className="flex items-center gap-1">
                     <button
                       title="编辑"
                       onClick={() => handleOpenEdit(item)}
-                      className="p-1 hover:text-blue-600 rounded"
+                      className="p-1 hover:text-action-ink rounded"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button
                       title="删除"
                       onClick={() => setConfirmDeleteId(item.id)}
-                      className="p-1 hover:text-rose-600 rounded"
+                      className="p-1 hover:text-danger-ink rounded"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -465,13 +484,14 @@ export const FamilyPage: React.FC = () => {
       {/* Add / Edit Modal */}
       {modalOpen && (
         <Dialog title={editingItem ? '编辑家人资料或纪念日' : '新增家人或纪念日'} onClose={() => { if (!saving) setModalOpen(false); }} className="form-dialog">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-              <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+            <div className="px-6 py-4 border-b border-rule flex items-center justify-between bg-wash">
+              <h3 className="text-base font-bold text-ink flex items-center gap-2">
                 <span>{editingItem ? '编辑家人资料或纪念日' : '添加家人资料或纪念日'}</span>
               </h3>
               <button
                 onClick={() => { if (!saving) setModalOpen(false); }}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+                aria-label="关闭家人和纪念日编辑器"
+                className="p-1 text-secondary hover:text-secondary rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -483,10 +503,11 @@ export const FamilyPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFormIsAnniversary(0)}
+                  aria-pressed={!formIsAnniversary}
                   className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
                     formIsAnniversary === 0
-                      ? 'bg-rose-50 text-rose-700 border-rose-300'
-                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                      ? 'bg-danger-soft text-danger-ink border-danger-line'
+                      : 'bg-wash text-secondary border-stroke'
                   }`}
                 >
                   🎂 家人生日
@@ -494,10 +515,11 @@ export const FamilyPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setFormIsAnniversary(1)}
+                  aria-pressed={!!formIsAnniversary}
                   className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border transition-colors ${
                     formIsAnniversary === 1
-                      ? 'bg-rose-50 text-rose-700 border-rose-300'
-                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                      ? 'bg-danger-soft text-danger-ink border-danger-line'
+                      : 'bg-wash text-secondary border-stroke'
                   }`}
                 >
                   💍 纪念日 / 特殊日子
@@ -507,55 +529,46 @@ export const FamilyPage: React.FC = () => {
               {/* Name & Relationship */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="family-name" className="block text-xs font-semibold text-ink mb-1">
                     {formIsAnniversary ? '纪念日名称' : '姓名或称呼'}{' '}
-                    <span className="text-rose-500">*</span>
+                    <span className="text-danger-ink">*</span>
                   </label>
-                  <input
+                  <input id="family-name"
                     type="text"
                     required
                     value={formName}
+                    aria-label={formIsAnniversary ? '纪念日名称' : '姓名或称呼'}
+                    data-initial-focus
                     onChange={(e) => setFormName(e.target.value)}
                     placeholder={formIsAnniversary ? '例如：结婚纪念日' : '例如：母亲、父亲、爱人'}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-danger-line"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">与我的关系</label>
-                  <input
-                    type="text"
-                    list="relation-presets"
-                    value={formRelationship}
-                    onChange={(e) => setFormRelationship(e.target.value)}
-                    placeholder="例如：母亲、父亲、伴侣"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20"
-                  />
-                  <datalist id="relation-presets">
-                    {relationshipPresets.map((r) => (
-                      <option key={r} value={r} />
-                    ))}
-                  </datalist>
+                  <label className="block text-xs font-semibold text-ink mb-1">与我的关系</label>
+                  <SuggestInput label="与我的关系" items={relationshipPresets} value={formRelationship} onValueChange={setFormRelationship} placeholder="母亲、伴侣或其他称呼" />
                 </div>
               </div>
 
               {/* Calendar Type Segmented Control - Highlight Lunar for Chinese users */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  历法选择 <span className="text-amber-700 font-normal">(中国人过生日多用农历/阴历)</span>
+                <label className="block text-xs font-semibold text-ink mb-1.5">
+                  历法选择 <span className="text-warning-ink font-normal">(中国人过生日多用农历/阴历)</span>
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setFormCalendarType('lunar')}
-                    className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                    aria-pressed={formCalendarType === 'lunar'}
+                    className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                       formCalendarType === 'lunar'
-                        ? 'bg-amber-50 text-amber-900 border-amber-300 shadow-sm ring-1 ring-amber-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-warning-soft text-warning-ink border-warning-line shadow-sm ring-1 ring-warning-line'
+                        : 'bg-wash text-secondary border-stroke hover:bg-wash'
                     }`}
                   >
                     <span>🏮 农历 (阴历)</span>
-                    <span className="text-[10px] px-1 py-0.2 rounded bg-amber-200/70 text-amber-900 font-bold">
+                    <span className="text-xs px-1 py-0.2 rounded bg-warning-soft text-warning-ink font-bold">
                       推荐
                     </span>
                   </button>
@@ -563,14 +576,15 @@ export const FamilyPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setFormCalendarType('solar')}
-                    className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                    aria-pressed={formCalendarType === 'solar'}
+                    className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                       formCalendarType === 'solar'
-                        ? 'bg-sky-50 text-sky-900 border-sky-300 shadow-sm ring-1 ring-sky-200'
-                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        ? 'bg-sky-soft text-sky-ink border-sky-line shadow-sm ring-1 ring-sky-line'
+                        : 'bg-wash text-secondary border-stroke hover:bg-wash'
                     }`}
                   >
                     <span>☀️ 公历 (阳历)</span>
-                    <span className="text-[10px] px-1 py-0.2 rounded bg-slate-200 text-slate-700">
+                    <span className="text-xs px-1 py-0.2 rounded bg-raised text-ink">
                       常用
                     </span>
                   </button>
@@ -580,13 +594,13 @@ export const FamilyPage: React.FC = () => {
               {/* Month / Day Selectors */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-ink mb-1">
                     {formCalendarType === 'lunar' ? '农历月份' : '公历月份'}
                   </label>
-                  <select
+                  <Picker aria-label="月份"
                     value={formMonth}
-                    onChange={(e) => setFormMonth(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20 font-medium"
+                    onValueChange={value => setFormMonth(Number(value))}
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-danger-line font-medium"
                   >
                     {formCalendarType === 'lunar'
                       ? LUNAR_MONTHS.map((m) => (
@@ -599,17 +613,17 @@ export const FamilyPage: React.FC = () => {
                             {m} 月
                           </option>
                         ))}
-                  </select>
+                  </Picker>
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label className="block text-xs font-semibold text-ink mb-1">
                     {formCalendarType === 'lunar' ? '农历日期' : '公历日期'}
                   </label>
-                  <select
-                    value={formDay}
-                    onChange={(e) => setFormDay(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-500/20 font-medium"
+                  <Picker aria-label="日期"
+                    value={day}
+                    onValueChange={value => setFormDay(Number(value))}
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-danger-line font-medium"
                   >
                     {formCalendarType === 'lunar'
                       ? LUNAR_DAYS.map((d) => (
@@ -617,86 +631,92 @@ export const FamilyPage: React.FC = () => {
                             {d.label}
                           </option>
                         ))
-                      : Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                      : Array.from({ length: maxDay }, (_, i) => i + 1).map((d) => (
                           <option key={d} value={d}>
                             {d} 日
                           </option>
                         ))}
-                  </select>
+                  </Picker>
                 </div>
               </div>
 
               {/* Leap month & Birth Year */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                 {formCalendarType === 'lunar' ? (
-                  <div className="flex items-center gap-2 pt-2">
-                    <input
-                      type="checkbox"
+                  <div key="lunar" className="state-enter flex items-center gap-2 pt-2">
+                    <Checkbox
                       id="leapMonthCheck"
                       checked={formIsLeapMonth === 1}
                       onChange={(e) => setFormIsLeapMonth(e.target.checked ? 1 : 0)}
-                      className="rounded text-amber-600 focus:ring-amber-500"
+                      className="rounded text-warning-ink focus:ring-warning-line"
                     />
-                    <label htmlFor="leapMonthCheck" className="text-xs text-slate-700 cursor-pointer select-none">
+                    <label htmlFor="leapMonthCheck" className="text-xs text-ink cursor-pointer select-none">
                       是农历闰月生日 (如遇非闰年自动顺延)
                     </label>
                   </div>
                 ) : (
-                  <div className="text-[11px] text-slate-400">
+                  <div key="solar" className="state-enter text-xs text-secondary">
                     * 遇到平年2月29日生日，自动按2月28日平滑提醒
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    出生年份 (选填，自动换算属相干支)
+                  <label htmlFor="family-year" className="block text-xs font-semibold text-ink mb-1">
+                    {formIsAnniversary ? '纪念日年份' : '出生年份'}{formRepeatYearly || legacyYear ? '（选填）' : '（必填）'}
                   </label>
-                  <input
+                  <input id="family-year"
                     type="number"
                     min={1900}
                     max={2099}
+                    required={!formRepeatYearly && !legacyYear}
+                    aria-label={formIsAnniversary ? '纪念日年份' : '出生年份'}
                     value={formBirthYear}
                     onChange={(e) => setFormBirthYear(e.target.value)}
-                    placeholder="例如：1990 (不填则不推算年龄)"
-                    className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none"
+                    placeholder={!formRepeatYearly && legacyYear ? `这条记录按 ${legacyYear} 年计算` : '例如：1990'}
+                    className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none"
                   />
                 </div>
               </div>
 
               {/* Live Real-Time Conversion & Countdown Preview Box */}
+              <label className="setting-row">
+                <span>每年重复</span>
+                <input type="checkbox" role="switch" checked={!!formRepeatYearly}
+                  onChange={e => setFormRepeatYearly(Number(e.target.checked))} />
+              </label>
               {livePreview && (
-                <div className="bg-gradient-to-r from-amber-50/70 to-rose-50/60 border border-amber-200/80 rounded-xl p-3.5 space-y-1.5 text-xs text-slate-700 shadow-xs">
-                  <div className="flex items-center justify-between text-amber-950 font-bold pb-1 border-b border-amber-200/50">
+                <div className="bg-gradient-to-r from-warning-soft to-danger-soft border border-warning-line rounded-xl p-3.5 space-y-1.5 text-xs text-ink shadow-xs">
+                  <div className="flex items-center justify-between text-warning-ink font-bold pb-1 border-b border-warning-line">
                     <span className="flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                      <Sparkles className="w-3.5 h-3.5 text-warning-ink" />
                       <span>实时换算与庆祝预览</span>
                     </span>
-                    <span className="text-[11px] px-2 py-0.2 rounded-full font-bold bg-amber-100 text-amber-800">
-                      还有 {livePreview.diff_days} 天
+                    <span className="text-xs px-2 py-0.2 rounded-full font-bold bg-warning-soft text-warning-ink">
+                      {daysLabel(livePreview.diff_days)}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between pt-0.5">
-                    <span className="text-slate-500">下一次庆祝公历：</span>
-                    <span className="font-semibold text-blue-700">{livePreview.solar_desc}</span>
+                    <span className="text-secondary">下一次庆祝公历：</span>
+                    <span className="font-semibold text-action-ink">{livePreview.solar_desc}</span>
                   </div>
 
                   <div className="flex items-center justify-between">
-                    <span className="text-slate-500">对应农历：</span>
-                    <span className="font-semibold text-amber-900">{livePreview.lunar_desc}</span>
+                    <span className="text-secondary">对应农历：</span>
+                    <span className="font-semibold text-warning-ink">{livePreview.lunar_desc}</span>
                   </div>
 
                   {livePreview.festival && (
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-500">传统节日：</span>
-                      <span className="font-bold text-rose-600">🏮 {livePreview.festival}</span>
+                      <span className="text-secondary">传统节日：</span>
+                      <span className="font-bold text-danger-ink">🏮 {livePreview.festival}</span>
                     </div>
                   )}
 
                   {(livePreview.shengxiao || livePreview.upcoming_age !== null) && (
                     <div className="flex items-center justify-between">
-                      <span className="text-slate-500">生肖属相与年龄：</span>
-                      <span className="font-semibold text-emerald-700">
+                      <span className="text-secondary">生肖属相与年龄：</span>
+                      <span className="font-semibold text-success-ink">
                         🐾 属{livePreview.shengxiao || '未知'}
                         {livePreview.ganzhi ? ` (${livePreview.ganzhi}年)` : ''}
                         {livePreview.upcoming_age !== null ? ` · 将满 ${livePreview.upcoming_age} 周岁` : ''}
@@ -705,7 +725,7 @@ export const FamilyPage: React.FC = () => {
                   )}
 
                   {livePreview.rule_note && (
-                    <div className="text-[11px] text-amber-800 bg-white/70 p-1.5 rounded">
+                    <div className="text-xs text-warning-ink bg-pane p-1.5 rounded">
                       ⚠️ 提示：{livePreview.rule_note}
                     </div>
                   )}
@@ -714,9 +734,11 @@ export const FamilyPage: React.FC = () => {
 
               {/* Reminder Lead Days */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  提前提醒设置 (多选)
+                <label className="block text-xs font-semibold text-ink mb-1.5">
+                  提前提醒
                 </label>
+                <label className="setting-row"><span>跟随默认提醒</span><input type="checkbox" role="switch" checked={inheritReminders}
+                  onChange={e=>{setInheritReminders(e.target.checked);if(!e.target.checked)setFormRemindDays(defaultDays);}}/></label>
                 <div className="flex items-center gap-2 flex-wrap">
                   {[
                     { days: 14, label: '提前 14 天' },
@@ -725,16 +747,16 @@ export const FamilyPage: React.FC = () => {
                     { days: 1, label: '提前 1 天' },
                     { days: 0, label: '当天提醒' },
                   ].map((lead) => {
-                    const checked = formRemindDays.includes(lead.days);
+                    const checked = (inheritReminders ? defaultDays : formRemindDays).includes(lead.days);
                     return (
                       <button
                         type="button"
-                        key={lead.days}
+                        key={lead.days} disabled={inheritReminders} aria-pressed={checked}
                         onClick={() => handleToggleRemindDay(lead.days)}
                         className={`px-3 py-1 text-xs rounded-lg border transition-colors ${
                           checked
-                            ? 'bg-rose-50 text-rose-700 border-rose-300 font-semibold'
-                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                            ? 'bg-danger-soft text-danger-ink border-danger-line font-semibold'
+                            : 'bg-wash text-secondary border-stroke hover:bg-wash'
                         }`}
                       >
                         {lead.label}
@@ -746,31 +768,31 @@ export const FamilyPage: React.FC = () => {
 
               {/* Notes and Gift Ideas */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="family-notes" className="block text-xs font-semibold text-ink mb-1">
                   喜好、礼物想法与备忘
                 </label>
-                <textarea
+                <textarea id="family-notes"
                   rows={2}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
                   placeholder="例如：喜欢品茶或阅读；计划赠送羊绒开衫或预订特定餐厅..."
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none resize-none"
+                  className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none resize-none"
                 />
               </div>
 
               {/* Buttons */}
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
+              <div className="pt-3 border-t border-rule flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => { if (!saving) setModalOpen(false); }}
-                  className="px-4 py-2 text-xs text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                  className="px-4 py-2 text-xs text-secondary bg-wash hover:bg-raised rounded-lg"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-white bg-rose-500 hover:bg-rose-600 rounded-lg shadow-sm"
+                  className="px-5 py-2 text-xs font-semibold text-onsolid bg-danger-solid hover:bg-danger-solid rounded-lg shadow-sm"
                 >
                   {saving ? '保存中…' : '保存记录'}
                 </button>

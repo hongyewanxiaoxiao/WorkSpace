@@ -1,7 +1,10 @@
+import { Picker, SuggestInput } from '../components/common/Picker';
+import { Checkbox } from '../components/common/Checkbox';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, FileText, Inbox, ListTodo, Pin, Plus, RotateCcw, Search, Trash2 } from 'lucide-react';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Dialog } from '../components/common/Dialog';
+import { Disclosure } from '../components/common/Disclosure';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { Note } from '../types';
 
@@ -15,7 +18,7 @@ export const NotesPage: React.FC = () => {
     notes, today, refreshNotes, refreshTasks, showToast, recordTarget, consumeRecordTarget, registerDraftSaver,
   } = useWorkbench();
   const [view, setView] = useState<View>('active');
-  const [category, setCategory] = useState('全部');
+  const [category, setCategory] = useState('');
   const [query, setQuery] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [status, setStatus] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved');
@@ -40,7 +43,7 @@ export const NotesPage: React.FC = () => {
     return notes.filter(note => {
       if (view === 'trash' ? !note.is_deleted : note.is_deleted) return false;
       if (view !== 'trash' && Boolean(note.is_archived) !== (view === 'archived')) return false;
-      if (view === 'active' && category !== '全部' && note.category !== category) return false;
+      if (view === 'active' && category && note.category !== category) return false;
       return !term || [note.title, note.content, ...note.tags].some(text => (text || '').toLocaleLowerCase().includes(term));
     });
   }, [notes, view, category, query]);
@@ -116,7 +119,7 @@ export const NotesPage: React.FC = () => {
     if (!busy.current && await flush() && sequence === selectionRequest.current) load(note);
   };
 
-  const switchView = async (next: View, nextCategory = '全部') => {
+  const switchView = async (next: View, nextCategory = '') => {
     const sequence = ++selectionRequest.current;
     if (busy.current || !await flush() || sequence !== selectionRequest.current) return;
     setView(next);
@@ -130,7 +133,7 @@ export const NotesPage: React.FC = () => {
     const hit = notes.find(note => note.id === recordTarget.id && !note.is_deleted);
     if (hit) {
       setView(hit.is_archived ? 'archived' : 'active');
-      setCategory('全部');
+      setCategory('');
       setQuery('');
       load(hit);
     } else {
@@ -154,10 +157,10 @@ export const NotesPage: React.FC = () => {
   };
 
   const create = () => action(async () => {
-    const chosenCategory = view === 'active' && category !== '全部' ? category : '收件箱';
+    const chosenCategory = view === 'active' && category ? category : '收件箱';
     const { id } = await window.electronAPI.notes.save({ title: '', content: '', category: chosenCategory });
     setView('active');
-    setCategory(category === '全部' || view !== 'active' ? '全部' : chosenCategory);
+    setCategory(view === 'active' ? category : '');
     setQuery('');
     load({ id, title: '', content: '', category: chosenCategory, tags: [], is_pinned: 0,
       is_archived: 0, is_deleted: 0, note_type: 'text', created_at: '', updated_at: '' });
@@ -221,15 +224,20 @@ export const NotesPage: React.FC = () => {
               <button type="button" aria-pressed={view === 'archived'} disabled={working} onClick={() => void switchView('archived')}><Archive size={14} />归档</button>
               <button type="button" aria-pressed={view === 'trash'} disabled={working} onClick={() => void switchView('trash')}><Trash2 size={14} />回收站</button>
             </div>
-            <label className="input-with-icon"><Search size={15} />
-              <input aria-label="筛选笔记" placeholder="筛选笔记" value={query} onChange={event => setQuery(event.target.value)} />
-            </label>
-            {view === 'active' && (
-              <select aria-label="笔记分类" value={category} disabled={working} onChange={event => void switchView('active', event.target.value)}>
-                <option>全部</option>
-                {allCategories.map(item => <option key={item}>{item}</option>)}
-              </select>
-            )}
+            <div>
+              <label className="input-with-icon"><Search size={15} />
+                <input aria-label="筛选笔记" placeholder="筛选笔记" value={query} onChange={event => setQuery(event.target.value)} />
+              </label>
+              <Disclosure open={view === 'active'}>
+                <div className="grid pt-2">
+                  <Picker key={view === 'active' ? 'active' : 'inactive'} searchable aria-label="笔记分类"
+                    value={category} disabled={working || view !== 'active'} onValueChange={value => void switchView('active', value)}>
+                    <option value="">全部</option>
+                    {allCategories.map(item => <option key={item}>{item}</option>)}
+                  </Picker>
+                </div>
+              </Disclosure>
+            </div>
           </div>
           <div className="note-rows">
             {filtered.length === 0 && <p className="panel-empty">{query ? '未找到匹配笔记' : '这里还没有笔记'}</p>}
@@ -253,7 +261,7 @@ export const NotesPage: React.FC = () => {
           {draft && view !== 'trash' ? (
             <>
               <div className="note-toolbar">
-                <span role="status" className={status === 'error' ? 'text-rose-700' : 'muted'}>
+                <span role="status" className={status === 'error' ? 'text-danger-ink' : 'muted'}>
                   {{ saved: '已保存', saving: '正在保存…', pending: '等待保存…', error: '保存失败' }[status]}
                 </span>
                 {status === 'error' && <button type="button" className="button small" onClick={() => void flush()}>重试保存</button>}
@@ -270,9 +278,8 @@ export const NotesPage: React.FC = () => {
                 <input id="note-title" className="note-title" aria-label="笔记标题" placeholder="无标题笔记"
                   value={draft.title} disabled={working} onChange={event => edit({ title: event.target.value })} />
                 <div className="note-details">
-                  <label>分类<input list="note-categories" value={draft.category} disabled={working}
-                    onChange={event => edit({ category: event.target.value })} /></label>
-                  <datalist id="note-categories">{allCategories.map(item => <option key={item} value={item} />)}</datalist>
+                  <label>分类<SuggestInput label="笔记分类名称" items={allCategories} value={draft.category} disabled={working}
+                    onValueChange={category => edit({category})}/></label>
                   <label>标签<input placeholder="用逗号分隔" value={draft.tagText} disabled={working}
                     onChange={event => edit({ tagText: event.target.value })} /></label>
                 </div>
@@ -283,7 +290,7 @@ export const NotesPage: React.FC = () => {
                     {checklist.map(({ index, match }) => (
                       <li key={index}>
                         <label>
-                          <input type="checkbox" checked={match[2] !== ' '} disabled={working}
+                          <Checkbox checked={match[2] !== ' '} disabled={working}
                             onChange={event => {
                               const updated = [...lines];
                               updated[index] = match[1] + (event.target.checked ? 'x' : ' ') + match[3] + match[4];

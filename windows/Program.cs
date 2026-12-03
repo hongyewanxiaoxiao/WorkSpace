@@ -71,11 +71,9 @@ namespace Workbench
 
                 try
                 {
-                    var lockPath = Path.Combine(dataDirectory, ".workbench-session");
-                    using (var databaseLease = new FileStream(lockPath, FileMode.OpenOrCreate,
-                        FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
+                    using (var databaseLease = OpenSession(dataDirectory))
                     using (var window = new WorkbenchWindow(installation, profile, testPort,
-                        new StorageBridge(dataDirectory, legacyDirectory)))
+                        new StorageBridge(dataDirectory, legacyDirectory), isolated, Array.IndexOf(args, "--autostart") >= 0))
                     {
                         window.HandleCreated += delegate
                         {
@@ -85,6 +83,21 @@ namespace Workbench
                     }
                 }
                 finally { mutex.ReleaseMutex(); }
+            }
+        }
+
+        private static FileStream OpenSession(string directory)
+        {
+            try
+            {
+                return new FileStream(Path.Combine(directory, ".workbench-session"), FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            catch (IOException error)
+            {
+                if ((error.HResult & 65535) == 32)
+                    throw new IOException("另一个工作台正在使用此数据目录。请先退出该窗口，再切换版本。", error);
+                throw;
             }
         }
 

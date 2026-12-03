@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUpRight, Bot, CalendarHeart, ClipboardList, NotebookPen, Search, X } from 'lucide-react';
+import { ArrowUpRight, Bot, CalendarHeart, ClipboardList, NotebookPen, Search, Wallet, Receipt, X } from 'lucide-react';
 import { GlobalSearchResult } from '../../types';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 import { Dialog } from '../common/Dialog';
 
 const resultTypes = {
+  account: { label: '账户', icon: Wallet },
+  transaction: { label: '账单', icon: Receipt },
   task: { label: '任务', icon: ClipboardList },
   note: { label: '笔记', icon: NotebookPen },
   family: { label: '纪念日', icon: CalendarHeart },
@@ -65,7 +67,7 @@ export function GlobalSearchModal() {
       <div className="palette-input">
         <Search size={22} />
         <input data-initial-focus aria-label="搜索本地记录" value={query}
-          placeholder="搜索任务、笔记、纪念日和 AI 服务商"
+          placeholder="搜索任务、笔记、纪念日、服务商或账本"
           onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || matches.length === 0) return;

@@ -4,14 +4,8 @@ import { createWorkbenchAPI } from '../core/api';
 contextBridge.exposeInMainWorld('electronAPI', createWorkbenchAPI({
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
   onBeforeClose: handler => {
-    const listener = async () => {
-      let saved = false;
-      try {
-        saved = await handler();
-      } finally {
-        ipcRenderer.send('workbench:close-ready', saved);
-      }
-    };
+    const listener = async (_event: Electron.IpcRendererEvent, token: number) =>
+      ipcRenderer.send('workbench:close-ready', token, await handler().catch(() => false));
     ipcRenderer.on('workbench:before-close', listener);
     return () => { ipcRenderer.removeListener('workbench:before-close', listener); };
   },

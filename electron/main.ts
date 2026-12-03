@@ -1,24 +1,43 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, Tray } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { DatabaseManager } from './db/database';
 import { registerIpcHandlers } from './ipc/handlers';
-import { collectNewReminders } from '../core/lib/reminders';
+import { createMaintenance } from '../core/lib/maintenance';
+
+import { registerMedia } from './wallpaper';
+
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+protocol.registerSchemesAsPrivileged([{scheme:'workbench-media',privileges:{standard:true,secure:true,stream:true,corsEnabled:true,supportFetchAPI:true}}]);
+const brandIcon = path.join(__dirname, '../../build/icon.png');
+const alternateData = process.argv.find(arg => arg.startsWith('--data-dir='))?.slice(11) || process.env.WORKBENCH_USER_DATA_DIR;
+let pendingAutoStart = process.argv.includes('--autostart');
+
+async function configureStartup(enabled: boolean) {
+  if (!app.isPackaged || alternateData || process.platform !== 'win32') return;
+  const options = {name:'MyWorkbench',path:process.execPath,args:['--autostart']};
+  const current = app.getLoginItemSettings(options);
+  if (current.openAtLogin !== enabled) app.setLoginItemSettings({...options,openAtLogin:enabled});
+}
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let closeAction: 'hide' | 'quit' | null = null;
+let closeRequest = 0;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
 let canQuit = false;
 let closeToTray = false;
-let lastMaintenanceError = '';
 
 let db: DatabaseManager;
 
 function showWindow() {
-  if (mainWindow?.isMinimized()) mainWindow.restore();
-  mainWindow?.show();
-  mainWindow?.focus();
+  pendingAutoStart = false;
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  // Windows can consume the first ShowWindow call with STARTF_USESHOWWINDOW/SW_HIDE on a login launch.
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
 }
 
 function finishClose() {
@@ -41,7 +60,7 @@ function requestClose(action: 'hide' | 'quit') {
     finishClose();
     return;
   }
-  mainWindow.webContents.send('workbench:before-close');
+  mainWindow.webContents.send('workbench:before-close', ++closeRequest);
   closeTimer = setTimeout(() => {
     closeAction = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -55,13 +74,16 @@ function requestClose(action: 'hide' | 'quit') {
 }
 
 async function createWindow() {
+  const [appearance]=db.query("SELECT theme FROM app_settings WHERE id='settings'");
+  const dark=appearance?.theme==='dark' || (appearance?.theme==='system' && nativeTheme.shouldUseDarkColors);
   mainWindow = new BrowserWindow({
     width: 1260,
     height: 840,
     minWidth: 980,
     minHeight: 640,
     title: '我的工作台',
-    backgroundColor: '#f1f5f9',
+    icon: brandIcon,
+    backgroundColor: dark ? '#111f2b' : '#e3edf1',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -71,7 +93,11 @@ async function createWindow() {
     show: false,
   });
   Menu.setApplicationMenu(null);
-  mainWindow.once('ready-to-show', showWindow);
+  mainWindow.once('ready-to-show', () => {
+    const [settings] = db.query('SELECT launch_at_startup,startup_silent_to_tray FROM app_settings WHERE id=?',['settings']);
+    if (!(pendingAutoStart && tray && settings.launch_at_startup && settings.startup_silent_to_tray)) showWindow();
+    pendingAutoStart = false;
+  });
   mainWindow.on('minimize', () => {
     if (tray) mainWindow?.hide();
   });
@@ -81,6 +107,13 @@ async function createWindow() {
     requestClose(tray && closeToTray ? 'hide' : 'quit');
   });
   mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url !== mainWindow?.webContents.getURL()) event.preventDefault();
+  });
+  if (app.isPackaged) {
+    mainWindow.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
+      (_details,callback)=>callback({cancel:true}));
+  }
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -92,15 +125,7 @@ async function createWindow() {
 }
 
 function createTray(): Tray {
-  const size = 16;
-  const icon = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if ((x - 8) ** 2 + (y - 8) ** 2 > 49) continue;
-      icon.writeUInt32LE(0xff1373c6, (y * size + x) * 4);
-    }
-  }
-  const instance = new Tray(nativeImage.createFromBuffer(icon, { width: size, height: size }));
+  const instance = new Tray(path.join(__dirname,'../../build/icon.ico'));
   instance.setToolTip('我的工作台');
   instance.setContextMenu(Menu.buildFromTemplate([
     { label: '打开工作台', click: showWindow },
@@ -124,40 +149,9 @@ function syncTray() {
   }
 }
 
-function runMaintenance(wokeUp = false) {
-  let backupChanged = false;
-  const errors: string[] = [];
-  try {
-    backupChanged = db.checkDailyAutoBackup();
-  } catch (error) {
-    errors.push(`自动备份未完成：${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  try {
-    if (tray) {
-      const messages = collectNewReminders(db);
-      if (messages.length > 0) {
-        const content = messages.slice(0, 3).join('\n') +
-          (messages.length > 3 ? `\n另有 ${messages.length - 3} 项，打开工作台查看。` : '');
-        tray.displayBalloon({ title: '家人与纪念日', content, iconType: 'info', respectQuietTime: true });
-      }
-    }
-  } catch (error) {
-    errors.push(`纪念日提醒未完成：${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  const message = errors.join('\n');
-  if (message && message !== lastMaintenanceError) console.error(message);
-  if (wokeUp || backupChanged || message !== lastMaintenanceError) {
-    mainWindow?.webContents.send('workbench:maintenance', message === lastMaintenanceError ? '' : message);
-  }
-  lastMaintenanceError = message;
-}
-
 let legacyDataDirectory: string | undefined;
 let dataPathError: string | undefined;
 try {
-  const alternateData = process.env.WORKBENCH_USER_DATA_DIR;
   const installDirectory = path.dirname(process.execPath);
   const installed = app.isPackaged && process.platform === 'win32' &&
     fs.existsSync(path.join(installDirectory, '.workbench-installed'));
@@ -187,8 +181,8 @@ if (dataPathError !== undefined) {
   });
   app.on('window-all-closed', () => app.quit());
 
-  ipcMain.on('workbench:close-ready', (event, saved: boolean) => {
-    if (!closeAction || event.sender !== mainWindow?.webContents) return;
+  ipcMain.on('workbench:close-ready', (event, token: number, saved: boolean) => {
+    if (!closeAction || token !== closeRequest || event.sender !== mainWindow?.webContents) return;
     clearTimeout(closeTimer);
     if (saved === true) {
       finishClose();
@@ -200,11 +194,38 @@ if (dataPathError !== undefined) {
 
   app.whenReady().then(async () => {
     db = DatabaseManager.getInstance();
+    // WebView2 opens this same file with FileShare.None. Chromium's instance lock covers other Electron windows.
+    if (process.platform === 'win32') {
+      const directory = db.getDataDir();
+      fs.mkdirSync(directory, { recursive: true });
+      try {
+        const lease = fs.openSync(path.join(directory, '.workbench-session'), 'a+');
+        app.once('quit', () => fs.closeSync(lease));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EBUSY')
+          throw new Error('另一个工作台正在使用此数据目录。请先退出该窗口，再切换版本。');
+        throw error;
+      }
+    }
     await db.init(legacyDataDirectory);
-    registerIpcHandlers(db, () => {
-      syncTray();
-      runMaintenance();
+    await registerMedia(db.getDataDir());
+    const runMaintenance = createMaintenance(db, (title, content) => {
+      if (!tray) return false;
+      tray.displayBalloon({ title, content, iconType: 'info', respectQuietTime: true });
+      return true;
+    }, error => {
+      if (error) console.error(error);
+      mainWindow?.webContents.send('workbench:maintenance', error);
     });
+    const syncStartup = () => configureStartup(Boolean(db.query("SELECT launch_at_startup FROM app_settings WHERE id='settings'")[0]?.launch_at_startup));
+    await syncStartup();
+    registerIpcHandlers(db, change => {
+      if (change === 'settings') {
+        syncTray();
+        void syncStartup().catch(error => mainWindow?.webContents.send('workbench:maintenance',String(error)));
+      }
+      void runMaintenance();
+    }, configureStartup);
     syncTray();
     await createWindow();
     runMaintenance();
@@ -214,6 +235,6 @@ if (dataPathError !== undefined) {
   }).catch(error => {
     dialog.showErrorBox('无法打开工作台', `请检查工作台数据目录和备份。\n\n${error instanceof Error ? error.message : String(error)}`);
     canQuit = true;
-    app.quit();
+    app.exit(1);
   });
 }

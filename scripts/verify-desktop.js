@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { extractFile } = require('@electron/asar');
 
 const release = path.resolve(process.argv[2] || 'release/win-unpacked');
@@ -11,61 +11,10 @@ const executable = path.join(release, '我的工作台.exe');
 const packageVersion = JSON.parse(extractFile(path.join(release, 'resources', 'app.asar'), 'package.json').toString('utf8')).version;
 const tempRoot = fs.realpathSync(os.tmpdir());
 const root = fs.mkdtempSync(path.join(tempRoot, 'workbench-desktop-'));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const { sleep, waitFor, connect, evaluate } = require('./desktop-driver');
 
-async function waitFor(work, description, timeout = 9000) {
-  const deadline = Date.now() + timeout;
-  let lastError;
-  while (Date.now() < deadline) {
-    try {
-      const result = await work();
-      if (result) return result;
-    } catch (error) {
-      lastError = error;
-    }
-    await sleep(65);
-  }
-  throw new Error(`等待超时：${description}${lastError ? ' / ' + lastError.message : ''}`);
-}
-
-async function connect(url) {
-  const socket = new WebSocket(url);
-  await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true });
-    socket.addEventListener('error', () => reject(new Error('调试连接失败')), { once: true });
-  });
-  let serial = 0;
-  const pending = new Map();
-  socket.addEventListener('message', event => {
-    const response = JSON.parse(event.data);
-    const job = pending.get(response.id);
-    if (!job) return;
-    pending.delete(response.id);
-    if (response.error) job.reject(new Error(response.error.message));
-    else job.resolve(response.result);
-  });
-  socket.addEventListener('close', () => {
-    for (const job of pending.values()) job.reject(new Error('调试连接已关闭'));
-    pending.clear();
-  });
-  return {
-    close: () => socket.close(),
-    send: (method, params = {}) => new Promise((resolve, reject) => {
-      const id = ++serial;
-      pending.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ id, method, params }));
-    }),
-  };
-}
-
-async function evaluate(client, expression) {
-  const result = await client.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-  return result.result.value;
-}
-
-async function start(data, scale) {
-  const flags = ['--remote-debugging-port=0', '--inspect=0', `--force-device-scale-factor=${scale}`];
+async function start(data, scale, extra = []) {
+  const flags = [...extra, '--remote-debugging-port=0', '--inspect=0', `--force-device-scale-factor=${scale}`];
   const env = { ...process.env, WORKBENCH_USER_DATA_DIR: data };
   const child = spawn(executable, flags, { cwd: release, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
@@ -107,7 +56,7 @@ const call = (work, ...args) => `(${work.toString()})(...${JSON.stringify(args)}
 const mainCall = call;
 const where = (app, expression, description) => waitFor(() => app.render(expression), description);
 const click = (app, selector, name = '') => where(app, call((selector, name) => {
-  const element = [...document.querySelectorAll(selector)].find(node => !node.disabled &&
+  const element = [...document.querySelectorAll(selector)].find(node => !node.closest("[inert]") && !node.disabled &&
     node.getClientRects().length > 0 && (!name || node.textContent.trim().startsWith(name)));
   if (!element) return false;
   element.scrollIntoView({ block: 'nearest' });
@@ -115,7 +64,7 @@ const click = (app, selector, name = '') => where(app, call((selector, name) => 
   return true;
 }, selector, name), name || selector);
 const fill = (app, selector, value, index = 0) => where(app, call((selector, value, index) => {
-  const input = document.querySelectorAll(selector)[index];
+  const input = [...document.querySelectorAll(selector)].filter(node=>!node.closest("[inert]"))[index];
   if (!input || input.disabled) return false;
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
   setter.call(input, value);
@@ -142,20 +91,18 @@ async function preview(app, name) {
 }
 
 async function selectSetting(app, label, value) {
-  const selector = await app.render(call(label => {
-    const field = [...document.querySelectorAll('.settings-page label')].find(node => node.textContent.trim().startsWith(label));
-    const control = field?.querySelector('select');
-    if (!control) return '';
-    document.getElementById('verified-setting')?.removeAttribute('id');
-    control.id = 'verified-setting';
-    return '#verified-setting';
-  }, label));
-  assert(selector, label);
-  await fill(app, selector, value);
-  await where(app, call((selector, value) => {
-    const control = document.querySelector(selector);
-    return control?.value === value && !control.disabled;
-  }, selector, value), label + '已保存');
+  if (label==='启动默认页面') {
+    await click(app,'[aria-label="启动默认页面"]');
+    await click(app,'.picker-item','随手记');
+    await where(app,call(async value=>(await electronAPI.settings.get()).default_page===value,value),label);
+    return;
+  }
+  await click(app,'[aria-label="快捷外观"]');
+  if (label==='强调色') await click(app,'.accent-choices [data-color="'+value+'"]');
+  else await click(app,'.appearance-popover button','清晰');
+  await click(app,'[aria-label="关闭外观"]');
+  await where(app,call(async(label,value)=>(await electronAPI.settings.get())[label==='强调色'?'accent_color':'font_size']===value,label,value),label);
+
 }
 
 async function search(app, value, keyboard = false) {
@@ -196,7 +143,7 @@ async function run() {
     await app.browser.send('Network.enable');
     await app.browser.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
     await app.browser.send('Page.reload');
-    await where(app, 'document.querySelector(".dashboard-hero img")?.naturalWidth > 0', '断网启动及风景图');
+    await where(app, 'document.querySelector(".wallpaper-stage img")?.naturalWidth > 0', '断网启动及风景图');
     await preview(app, 'workbench-dashboard.png');
 
     const task = '验收任务 甲';
@@ -206,21 +153,13 @@ async function run() {
     await click(app, '.dashboard-task:has(.dashboard-task-title) .task-check[aria-label="完成 验收任务 甲"]');
     await where(app, call(async title => (await electronAPI.tasks.getAll()).some(task => task.title === title && task.completed_at), task), '完成时间已持久化');
     await search(app, task);
-    await where(app, call(title => document.querySelector('.form-dialog input[type="text"]')?.value === title, task), '首页搜索直达任务');
+    await where(app, call(title => document.querySelector('.form-dialog[role=dialog] input[type="text"]')?.value === title, task), '首页搜索直达任务');
     await closeDialog(app);
     await where(app, `!document.querySelector('${dialog}')`, '编辑弹窗可用 Esc 关闭');
     await search(app, task, true);
-    await where(app, '!!document.querySelector(".form-dialog select")', '重新打开任务编辑');
-    const statusField = await app.render(call(() => {
-      const select = [...document.querySelectorAll('.form-dialog select')].find(node =>
-        [...node.options].some(option => option.value === 'completed'));
-      if (!select) return false;
-      select.id = 'verified-task-status';
-      return true;
-    }));
-    assert(statusField);
-    await fill(app, '#verified-task-status', 'todo');
-    await click(app, '.form-dialog button[type=submit]');
+    await click(app,'.form-dialog [aria-label="任务状态"]');
+    await click(app,'.picker-item','待办 (Todo)');
+    await click(app, '.form-dialog[role=dialog] button[type=submit]');
     await where(app, call(async title => (await electronAPI.tasks.getAll()).some(task =>
       task.title === title && task.status === 'todo' && !task.completed_at), task), '编辑任务状态清除完成时间');
     const taskCard = await app.render(call(title => {
@@ -282,11 +221,11 @@ async function run() {
     await where(app, 'electronAPI.notes.getAll().then(rows => rows.some(note => note.title === "验收快速记录"))', 'Ctrl+N 和 Ctrl+Enter');
     await nav(app, '家人与纪念日');
     await click(app, '.family-page .page-heading button');
-    await fill(app, '.form-dialog input[type="text"]', '验收纪念日 丙');
-    await click(app, '.form-dialog button[type="submit"]');
+    await fill(app, '.form-dialog[role=dialog] input[type="text"]', '验收纪念日 丙');
+    await click(app, '.form-dialog[role=dialog] button[type="submit"]');
     await textAt(app, '.family-page h3', '验收纪念日 丙');
     await search(app, '验收纪念日 丙', true);
-    await where(app, 'document.querySelector(".form-dialog input[type=text]")?.value === "验收纪念日 丙"', '搜索直达纪念日');
+    await where(app, 'document.querySelector(".form-dialog[role=dialog] input[type=text]")?.value === "验收纪念日 丙"', '搜索直达纪念日');
     await closeDialog(app);
     await evaluate(app.main, mainCall(() => {
       const { Tray } = process.mainModule.require('electron');
@@ -297,21 +236,20 @@ async function run() {
       const now = new Date();
       await electronAPI.family.create({ name: '验收托盘提醒', relationship: '本人', calendar_type: 'solar',
         month: now.getMonth() + 1, day: now.getDate(), is_anniversary: 1, remind_days: [0], repeat_yearly: 1 });
-      await electronAPI.settings.update({ notify_system: true });
     })()`);
     await waitFor(() => evaluate(app.main, 'globalThis.reminderCalls.some(text => text.includes("验收托盘提醒"))'), '纪念日调度通知');
-    await app.render('electronAPI.settings.update({ notify_system: true })');
+    await evaluate(app.main, 'process.mainModule.require("electron").powerMonitor.emit("resume")');
     await sleep(100);
     assert.equal(await evaluate(app.main, 'globalThis.reminderCalls.filter(text => text.includes("验收托盘提醒")).length'), 1);
     console.log('✓ 快捷记录与家人纪念日录入、搜索');
 
     await nav(app, 'AI 控制台');
     await click(app, '.ai-console-page .page-heading button');
-    await fill(app, '.form-dialog input[type="text"]', '验收服务商 丁');
-    await click(app, '.form-dialog button[type="submit"]');
+    await fill(app, '.form-dialog[role=dialog] input[type="text"]', '验收服务商 丁');
+    await click(app, '.form-dialog[role=dialog] button[type="submit"]');
     await textAt(app, '.ai-console-page h3', '验收服务商 丁');
     await search(app, '验收服务商 丁', true);
-    await where(app, 'document.querySelector(".form-dialog input[type=text]")?.value === "验收服务商 丁"', '搜索直达 AI 服务商');
+    await where(app, 'document.querySelector(".form-dialog[role=dialog] input[type=text]")?.value === "验收服务商 丁"', '搜索直达 AI 服务商');
     await closeDialog(app);
     const id = await app.render('electronAPI.ai.getAll().then(rows => rows.find(row => row.name === "验收服务商 丁").id)');
     const quotaCard = await app.render(call(() => {
@@ -361,7 +299,7 @@ async function run() {
     await selectSetting(app, '强调色', 'green');
     await where(app, 'document.querySelector(".app-shell").dataset.accent === "green"', '强调色即时更新');
     await selectSetting(app, '界面字号', 'large');
-    await where(app, 'getComputedStyle(document.querySelector(".app-shell")).fontSize === "16px"', '实际字号即时更新');
+    await where(app, 'getComputedStyle(document.querySelector(".app-shell")).fontSize === "17px"', '实际字号即时更新');
     const backup = path.join(root, 'desktop-backup.db');
     await evaluate(app.main, mainCall(backup => {
       const { dialog } = process.mainModule.require('electron');
@@ -369,7 +307,7 @@ async function run() {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [backup] });
       dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
     }, backup));
-    await click(app, '.settings-page .setting-actions button', '导出备份');
+    await click(app, '.settings-page .setting-actions button', '仅导出数据库');
     await waitFor(() => fs.existsSync(backup), '从设置页导出备份');
     await textAt(app, '.toast-stack', '已导出备份');
     await selectSetting(app, '强调色', 'teal');
@@ -384,16 +322,37 @@ async function run() {
     }));
     const size = await waitFor(() => app.render('innerWidth <= 980 && [innerWidth, innerHeight, devicePixelRatio]'), '最小窗口尺寸');
     assert.equal(size[2], 1.25);
-    for (const name of ['今日总览', '任务与项目', '随手记', '家人与纪念日', 'AI 控制台', '个人资料', '设置与备份']) {
+    for (const name of ['今日总览', '任务与项目', '随手记', '家人与纪念日', 'AI 控制台', '记账本', '个人资料', '设置与备份']) {
       await nav(app, name);
       await where(app, call(name => document.querySelector('.nav-button[aria-current=page]')?.textContent.startsWith(name), name), name);
       assert(await app.render('document.querySelector(".app-main").scrollWidth <= document.querySelector(".app-main").clientWidth + 2'), `${name}横向溢出`);
     }
     await app.render('document.querySelectorAll(".toast-stack button").forEach(button => button.click())');
     await preview(app, 'workbench-settings-125.png');
-    console.log(`✓ 125% 缩放最小窗口 ${size[0]} × ${size[1]}，七页布局`);
+    console.log(`✓ 125% 缩放最小窗口 ${size[0]} × ${size[1]}，八页布局`);
 
     await app.render('electronAPI.settings.update({close_to_tray:true})');
+    await sleep(100);
+    await app.render(`(() => {
+      window.closeSaves = [];
+      window.removeCloseTest = electronAPI.system.onBeforeClose(() => new Promise(resolve => window.closeSaves.push(resolve)));
+    })()`);
+    await evaluate(app.main, mainCall(() => {
+      const electron = process.mainModule.require('electron');
+      globalThis.realCloseWarning = electron.dialog.showMessageBox;
+      electron.dialog.showMessageBox = async () => { globalThis.closeTimedOut = true; return {response:0}; };
+      electron.BrowserWindow.getAllWindows()[0].close();
+    }));
+    await where(app, 'window.closeSaves.length === 1', 'each draft saver handles the first close');
+    await waitFor(() => evaluate(app.main, 'globalThis.closeTimedOut === true'), 'first close times out', 6500);
+    await evaluate(app.main, mainCall(() => process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].close()));
+    await where(app, 'window.closeSaves.length === 2', 'retry has its own close request');
+    await app.render('window.closeSaves[0](true)');
+    await sleep(100);
+    assert(await evaluate(app.main, 'process.mainModule.require("electron").BrowserWindow.getAllWindows()[0].isVisible()'),
+      'a late save for a previous close cannot hide the current editor');
+    await app.render('window.closeSaves[1](false);window.removeCloseTest()');
+    await evaluate(app.main, 'process.mainModule.require("electron").dialog.showMessageBox=globalThis.realCloseWarning;true');
     await sleep(100);
     await evaluate(app.main, mainCall(() => process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].close()));
     await waitFor(() => evaluate(app.main, mainCall(() =>
@@ -444,6 +403,55 @@ async function run() {
     await where(app, '!!document.querySelector(".notes-page")', '重启打开配置的默认页');
     await where(app, 'electronAPI.notes.getAll().then(rows => rows.some(note => note.title === "退出前保存验收" && note.content === "正常退出时写入的最新内容"))', '关闭前笔记已落盘');
     console.log('✓ 保存失败提示和重试、退出前保存、重启默认页');
+    await evaluate(app.main, mainCall(() => {
+      const app=process.mainModule.require('electron').app;
+      app.getLoginItemSettings=app.setLoginItemSettings=()=>{throw Error('隔离模式不应访问登录项');};
+    }));
+    await app.render('electronAPI.settings.update({launch_at_startup:true,startup_silent_to_tray:true,minimize_to_tray:true})');
+    await app.stop(); app=await start(data,1,['--autostart']);
+    assert.equal(await evaluate(app.main,'process.mainModule.require("electron").BrowserWindow.getAllWindows()[0].isVisible()'),false);
+    const wake=spawn(executable,[],{cwd:release,env:app.env,windowsHide:true,stdio:'ignore'});
+    await waitFor(()=>wake.exitCode!==null,'兼容宿主再次启动');
+    await waitFor(()=>evaluate(app.main,'process.mainModule.require("electron").BrowserWindow.getAllWindows()[0].isVisible()'),'兼容宿主静默唤醒');
+    const image=path.resolve('src/assets/alpine-lake.png');
+    async function importBackground(file) {
+      await evaluate(app.main,mainCall(file=>{
+        process.mainModule.require('electron').dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});
+      },file));
+      await click(app,'[aria-label="快捷外观"]');await click(app,'.appearance-popover button','导入图片或视频');
+      await click(app,'.wallpaper-crop-dialog[role="dialog"] button','应用裁切');
+      await where(app,call(ext=>document.querySelector('.wallpaper-art :is(img,video)')?.currentSrc.endsWith(ext),path.extname(file)),'兼容宿主媒体加载');
+      await click(app,'[aria-label="关闭外观"]');
+    }
+    await importBackground(image);
+    await where(app,'document.querySelector(".wallpaper-art img").naturalWidth>0 && document.querySelector(".wallpaper-art img").currentSrc.startsWith("workbench-media:")','本地协议解码图片');
+    if(process.argv[4]){
+      const media=path.join(root,'sample.mp4');
+      execFileSync(process.argv[4],['-loglevel','error','-f','lavfi','-i','testsrc2=size=192x128:rate=12','-t','1.2','-c:v','libx264','-y',media],{windowsHide:true});
+      await importBackground(media);
+      await where(app,'document.querySelector("video")?.currentTime>0','兼容宿主视频播放');
+      await evaluate(app.main,'process.mainModule.require("electron").BrowserWindow.getAllWindows()[0].hide()');
+      await where(app,'document.querySelector("video").paused','兼容宿主视频隐藏暂停');
+      await evaluate(app.main,'process.mainModule.require("electron").BrowserWindow.getAllWindows()[0].show()');
+      await where(app,'!document.querySelector("video").paused','兼容宿主视频恢复');
+      await app.stop();app=await start(data,1);
+      await where(app,'document.querySelector("video")?.currentTime>0','兼容宿主重启保留视频');
+      const archive=path.join(root,'完整.workbench.zip');
+      await evaluate(app.main,mainCall(p=>{process.mainModule.require('electron').dialog.showSaveDialog=async()=>({canceled:false,filePath:p});},archive));
+      await nav(app,'设置与备份');await click(app,'.settings-page button','导出完整备份');
+      await waitFor(()=>fs.existsSync(archive),'兼容版完整备份');
+      const destination=path.join(root,'bundle-transfer');
+      await app.stop();app=await start(destination,1);
+      await evaluate(app.main,mainCall(p=>{const d=process.mainModule.require('electron').dialog;d.showOpenDialog=async()=>({canceled:false,filePaths:[p]});d.showMessageBox=async()=>({response:1});},archive));
+      await nav(app,'设置与备份');await click(app,'.settings-page button','恢复备份');
+      await where(app,'document.querySelector("video")?.currentTime>0','兼容版完整备份恢复视频');
+      const imported=await app.render('electronAPI.settings.get().then(s=>s.wallpaper)');
+      assert.deepEqual(fs.readFileSync(path.join(destination,'backgrounds',imported)),fs.readFileSync(media));
+      assert.equal(await app.render('electronAPI.profile.get().then(p=>p.nickname)'),'验收用户');
+      console.log('✓ 打包的 Electron 完整备份助手、空目录恢复、视频与个人资料一致');
+
+    }
+    console.log('✓ Electron 隔离自启动、静默托盘唤醒与离线本地媒体');
   } finally {
     await app.stop();
   }

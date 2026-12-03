@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading;
+using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -14,6 +15,11 @@ namespace Workbench
 {
     internal sealed class WorkbenchWindow : Form
     {
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+
         private const string ResourceHost = "workbench.invalid";
         private const string AppPage = "https://" + ResourceHost + "/index.html";
         private readonly WebView2 browser;
@@ -27,6 +33,10 @@ namespace Workbench
         private readonly string profile;
         private readonly int testPort;
         private RegisteredWaitHandle activationWatch;
+        private readonly bool isolated;
+        private bool pendingAutoStart;
+        private bool silentOnLogin;
+        private bool revealing;
         private bool rendererReady;
         private bool allowExit;
         private bool trayEnabled;
@@ -35,13 +45,18 @@ namespace Workbench
         private bool closeWillExit;
         private string closeToken;
 
-        internal WorkbenchWindow(string installation, string profile, int testPort, StorageBridge storage)
+        internal WorkbenchWindow(string installation, string profile, int testPort, StorageBridge storage, bool isolated, bool autoStart)
         {
             this.installation = installation;
             this.profile = profile;
             this.testPort = testPort;
             this.storage = storage;
 
+            this.isolated = isolated;
+            pendingAutoStart = autoStart;
+            Opacity = 0;
+            if (autoStart) ShowInTaskbar = false;
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text = "我的工作台";
             Size = new Size(1260, 840);
             MinimumSize = new Size(980, 640);
@@ -53,13 +68,34 @@ namespace Workbench
             trayMenu.Items.Add("打开工作台", null, delegate { ShowWorkbench(); });
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("退出", null, delegate { RequestClose(true); });
-            tray = new NotifyIcon { Text = Text, Icon = SystemIcons.Application, ContextMenuStrip = trayMenu };
+            tray = new NotifyIcon { Text = Text, Icon = Icon, ContextMenuStrip = trayMenu };
             tray.DoubleClick += delegate { ShowWorkbench(); };
             tray.BalloonTipClicked += delegate { ShowWorkbench(); };
             tray.BalloonTipClosed += delegate { if (!trayEnabled) tray.Visible = false; };
 
             maintenanceTimer.Tick += delegate { SendMaintenance(false); };
             closeTimer.Tick += delegate { CloseTimedOut(); };
+        }
+
+        private Size ScaledWindow(int width, int height, int dpi)
+        {
+            var work = Screen.FromControl(this).WorkingArea;
+            return new Size(Math.Min(work.Width, (int)Math.Round(width * dpi / 96.0)),
+                Math.Min(work.Height, (int)Math.Round(height * dpi / 96.0)));
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            MinimumSize = ScaledWindow(980, 640, DeviceDpi);
+            Size = ScaledWindow(1260, 840, DeviceDpi);
+            CenterToScreen();
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            MinimumSize = ScaledWindow(980, 640, e.DeviceDpiNew);
+            base.OnDpiChanged(e);
         }
 
         protected override async void OnShown(EventArgs e)
@@ -71,8 +107,11 @@ namespace Workbench
                 if (!File.Exists(Path.Combine(assets, "index.html")))
                     throw new IOException("工作台资源不完整，请重新安装。");
                 CoreWebView2Environment.GetAvailableBrowserVersionString();
-                var options = new CoreWebView2EnvironmentOptions(testPort == 0 ? null :
-                    "--remote-debugging-port=" + testPort + " --remote-debugging-address=127.0.0.1");
+                // Keep glass composition, WebGL and video on the GPU. Raster workers avoid blocking
+                // the GPU process on a cold Skia tile when the appearance panel opens.
+                var arguments = "--disable-gpu-rasterization";
+                if (testPort != 0) arguments += " --remote-debugging-port=" + testPort + " --remote-debugging-address=127.0.0.1";
+                var options = new CoreWebView2EnvironmentOptions(arguments);
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
                 if (IsDisposed) return;
                 await browser.EnsureCoreWebView2Async(environment);
@@ -103,6 +142,9 @@ namespace Workbench
             web.Settings.IsWebMessageEnabled = true;
             web.SetVirtualHostNameToFolderMapping(ResourceHost, Path.Combine(installation, "resources"),
                 CoreWebView2HostResourceAccessKind.DenyCors);
+            WallpaperFiles.ClearDrafts(storage.DataDirectory);
+            web.SetVirtualHostNameToFolderMapping(WallpaperFiles.Host, WallpaperFiles.DirectoryPath(storage.DataDirectory),
+                CoreWebView2HostResourceAccessKind.Allow);
             web.NavigationStarting += delegate(object _, CoreWebView2NavigationStartingEventArgs args)
             {
                 args.Cancel = !IsAppPage(args.Uri);
@@ -129,7 +171,8 @@ namespace Workbench
             {
                 Uri uri;
                 if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out uri) ||
-                    uri.Scheme != Uri.UriSchemeHttps || uri.Host != ResourceHost || !uri.IsDefaultPort)
+                    uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || (uri.Host != ResourceHost &&
+                    !(uri.Host == WallpaperFiles.Host && WallpaperFiles.IsReadable(storage.DataDirectory, uri.AbsolutePath.Substring(1)))))
                     args.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "");
             };
             web.WebMessageReceived += ReceiveMessage;
@@ -150,7 +193,7 @@ namespace Workbench
 
         private static bool IsAppPage(string uri)
         {
-            return String.Equals(uri, AppPage, StringComparison.Ordinal);
+            return uri == AppPage || (uri != null && uri.StartsWith(AppPage + "#", StringComparison.Ordinal));
         }
 
         private void ReceiveMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -192,9 +235,17 @@ namespace Workbench
             switch (operation)
             {
                 case "app:ready":
+                    if (!rendererReady)
+                    {
+                        bool silent = pendingAutoStart && trayEnabled && silentOnLogin;
+                        pendingAutoStart = false;
+                        if (silent) { Hide(); Opacity = 1; }
+                        else ShowWorkbench();
+                    }
                     rendererReady = true;
                     maintenanceTimer.Start();
                     SendMaintenance(false);
+                    SendVisibility();
                     return null;
                 case "app:failed":
                     StartupFailed(TextArgument(args, 0, 5000));
@@ -212,7 +263,18 @@ namespace Workbench
                     trayEnabled = BooleanArgument(args, 0);
                     closeToTray = BooleanArgument(args, 1);
                     tray.Visible = trayEnabled;
-                    if (!trayEnabled && !Visible) ShowWorkbench();
+                    silentOnLogin = BooleanArgument(args, 2);
+                    if (rendererReady && !trayEnabled && !Visible) ShowWorkbench();
+                    return null;
+                case "startup:configure":
+                    if (!isolated) StartupRegistration.Configure(Application.ExecutablePath, BooleanArgument(args, 0));
+                    return null;
+                case "wallpaper:choose":
+                    return ChooseWallpaper(args.Length > 0 && BooleanArgument(args, 0));
+                case "wallpaper:copyDraft":
+                    return WallpaperFiles.CopyDraft(storage.DataDirectory, TextArgument(args, 0, 64));
+                case "wallpaper:discard":
+                    WallpaperFiles.Discard(storage.DataDirectory, TextArgument(args, 0, 64));
                     return null;
                 case "system:notify":
                     tray.Visible = true;
@@ -251,6 +313,24 @@ namespace Workbench
             return (bool)args[index];
         }
 
+        private object ChooseWallpaper(bool preview)
+        {
+            if (dialogOpen) throw new InvalidOperationException("请先完成当前选择。");
+            dialogOpen = true;
+            try
+            {
+                using (var picker = new OpenFileDialog {
+                    Title = "选择本地壁纸", RestoreDirectory = true,
+                    Filter = "图片与视频|*.jpg;*.jpeg;*.png;*.webp;*.avif;*.gif;*.mp4;*.webm"
+                })
+                {
+                    return picker.ShowDialog(this) == DialogResult.OK
+                        ? WallpaperFiles.Import(storage.DataDirectory, picker.FileName, preview) : null;
+                }
+            }
+            finally { dialogOpen = false; }
+        }
+
         private object ChooseBackup(bool export, string defaultFile)
         {
             if (dialogOpen) throw new InvalidOperationException("请先完成当前备份操作。");
@@ -259,12 +339,13 @@ namespace Workbench
             {
                 if (export)
                 {
+                    var bundle = defaultFile.EndsWith(".workbench.zip",StringComparison.OrdinalIgnoreCase);
                     using (var dialog = new SaveFileDialog
                     {
-                        Title = "导出数据库完整备份",
+                        Title = bundle ? "导出完整备份" : "导出数据库",
                         FileName = Path.GetFileName(defaultFile),
-                        Filter = "SQLite 数据库备份 (*.db)|*.db|所有文件 (*.*)|*.*",
-                        DefaultExt = "db",
+                        Filter = bundle ? "工作台完整备份|*.workbench.zip" : "SQLite 数据库备份|*.db",
+                        DefaultExt = bundle ? "workbench.zip" : "db",
                         AddExtension = true,
                         RestoreDirectory = true,
                     })
@@ -275,8 +356,8 @@ namespace Workbench
                 }
                 using (var dialog = new OpenFileDialog
                 {
-                    Title = "选择要恢复的数据库备份文件",
-                    Filter = "SQLite 数据库文件 (*.db;*.sqlite)|*.db;*.sqlite|所有文件 (*.*)|*.*",
+                    Title = "选择要恢复的工作台备份",
+                    Filter = "工作台备份|*.workbench.zip;*.db;*.sqlite|所有文件|*.*",
                     RestoreDirectory = true,
                 })
                 {
@@ -302,15 +383,39 @@ namespace Workbench
         private void ShowWorkbench()
         {
             if (IsDisposed || allowExit) return;
-            Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            Activate();
+            pendingAutoStart = false;
+            revealing = true;
+            try
+            {
+                // Recreate the taskbar handle while hidden, before making the window opaque.
+                if (!ShowInTaskbar) { Hide(); ShowInTaskbar = true; }
+                bool restore = WindowState == FormWindowState.Minimized || IsIconic(Handle);
+                Opacity = 1;
+                Show();
+                const int swShow = 5, swRestore = 9;
+                ShowWindow(Handle, restore || IsIconic(Handle) ? swRestore : swShow);
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                Activate();
+            }
+            finally { revealing = false; SendVisibility(); }
+        }
+
+        private void SendVisibility()
+        {
+            if (rendererReady) Send(new { eventName = "visibility", visible = Visible && WindowState != FormWindowState.Minimized });
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            SendVisibility();
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (trayEnabled && WindowState == FormWindowState.Minimized) Hide();
+            if (!revealing && trayEnabled && WindowState == FormWindowState.Minimized) Hide();
+            SendVisibility();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

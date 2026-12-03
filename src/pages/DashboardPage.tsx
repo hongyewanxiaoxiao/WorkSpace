@@ -1,10 +1,12 @@
+import {quotaSummary} from '../lib/quota';
 import React, { useMemo, useRef, useState } from 'react';
-import { ArrowRight, Bot, CalendarHeart, Check, ClipboardList, NotebookPen, Plus, RotateCcw, Search } from 'lucide-react';
+import { ArrowRight, Bot, CalendarHeart, ClipboardList, NotebookPen, Plus, RotateCcw, Search } from 'lucide-react';
+import { Checkmark } from '../components/common/Checkbox';
 import { useWorkbench } from '../contexts/WorkbenchContext';
-import { formatDateYMD, getTodayBannerInfo } from '../lib/lunar';
+import { formatDateYMD, getGreeting } from '../lib/lunar';
 import { Task } from '../types';
 import { PriorityBadge } from '../components/common/Badge';
-import landscape from '../assets/alpine-lake.png';
+import { DashboardLedger } from '../ledger/Insights';
 
 const priorities = { urgent: 0, high: 1, medium: 2, low: 3 };
 
@@ -15,7 +17,7 @@ export const DashboardPage: React.FC = () => {
   const [taskTitle, setTaskTitle] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const operating = useRef(false);
-  const greeting = getTodayBannerInfo().greeting.split('，')[0];
+  const greeting = getGreeting().split('，')[0];
   const { planned, overdue } = useMemo(() => {
     const active = tasks.filter(task => !task.is_deleted && !task.is_archived);
     return {
@@ -63,12 +65,11 @@ export const DashboardPage: React.FC = () => {
   return (
     <div className="page-container dashboard">
       <section className="dashboard-hero" aria-label="今日总览">
-        <img src={landscape} alt="" />
         <div className="hero-content">
           <h2>{greeting}，{userProfile?.nickname || '欢迎回来'}</h2>
           <form className="hero-search" onSubmit={event => { event.preventDefault(); openSearch(search.trim()); }}>
             <Search size={22} />
-            <input value={search} aria-label="搜索工作台" placeholder="搜索任务、笔记和纪念日"
+            <input value={search} aria-label="搜索工作台" placeholder="搜索任务、随手记、纪念日或账本"
               onChange={event => setSearch(event.target.value)} />
             <kbd>Ctrl K</kbd>
             <button type="submit" aria-label="开始搜索"><Search size={19} /></button>
@@ -84,7 +85,8 @@ export const DashboardPage: React.FC = () => {
             <button type="button" className="text-action" onClick={() => void setCurrentTab('tasks')}>查看全部 <ArrowRight size={15} /></button>
           </div>
           <div className="day-progress">
-            <progress aria-label="今日任务完成进度" value={completed} max={planned.length || 1} />
+            <span className="day-progress-bar" role="progressbar" aria-label="今日任务完成进度" aria-valuenow={completed} aria-valuemax={planned.length||1} aria-valuemin={0}>
+                <i style={{transform:`scaleX(${completed/(planned.length||1)})`}}/></span>
             <span><strong>{completed}</strong> / {planned.length} 已完成</span>
           </div>
           <ul className="task-rows">
@@ -94,7 +96,7 @@ export const DashboardPage: React.FC = () => {
                 <button type="button" className="task-check" aria-pressed={task.status === 'completed'}
                   aria-label={task.status === 'completed' ? `取消完成 ${task.title}` : `完成 ${task.title}`}
                   disabled={busy !== null} onClick={() => void toggle(task)}>
-                  {task.status === 'completed' && <Check size={14} strokeWidth={2.6} />}
+                  <Checkmark />
                 </button>
                 <button type="button" className="dashboard-task-title" data-completed={task.status === 'completed'}
                   onClick={() => void openRecord('tasks', task.id)}>{task.title}</button>
@@ -131,6 +133,7 @@ export const DashboardPage: React.FC = () => {
         </section>
 
         <div className="dashboard-aside">
+          <DashboardLedger />
           <section className="surface">
             <div className="section-heading">
               <span className="section-icon rose"><CalendarHeart size={18} /></span>
@@ -169,7 +172,7 @@ export const DashboardPage: React.FC = () => {
               {aiProviders.slice(0, 3).map(provider => (
                 <button type="button" className="summary-row" key={provider.id} onClick={() => void openRecord('ai-console', provider.id)}>
                   <span><strong>{provider.name}</strong><small>{provider.model_name}</small></span>
-                  <span className="day-chip">{Math.max(0, provider.limit_5h - provider.used_5h)} 次可用</span>
+                  <span className="day-chip">{quotaSummary(provider.used_5h,provider.limit_5h).remaining} 次可用</span>
                 </button>
               ))}
             </section>
