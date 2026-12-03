@@ -303,14 +303,11 @@ export function SettingsPage() {
               <h3>清理数据</h3>
             </div>
             <div className="setting-actions">
-              <button
-                type="button"
-                className="button"
-                disabled={disabled}
-                onClick={() => setConfirmation('demo')}
-              >
-                清除演示数据
-              </button>
+              {settings && !settings.has_cleared_demo_data && (
+                <button type="button" className="button" disabled={disabled} onClick={() => setConfirmation('demo')}>
+                  清除演示数据
+                </button>
+              )}
               <button
                 type="button"
                 className="button danger"

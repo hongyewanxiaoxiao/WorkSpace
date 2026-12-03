@@ -6,6 +6,21 @@ export interface Migration {
 
 export const INITIAL_SCHEMA_VERSION = 1;
 
+const demoId = "id GLOB 'demo_*'";
+
+export const DEMO_CLEANUP_STATEMENTS = [
+  ...['tasks', 'code_logs', 'family_members', 'ai_providers', 'finance_transactions']
+    .map(table => `DELETE FROM ${table} WHERE ${demoId};`),
+  `DELETE FROM notes WHERE ${demoId} AND NOT EXISTS (SELECT 1 FROM tasks WHERE source_note_id = notes.id);`,
+  // Transactions entered by the user can still use an account that began as an example.
+  `UPDATE finance_accounts SET id = 'kept_' || id WHERE ${demoId}
+    AND id IN (SELECT account_id FROM finance_transactions UNION SELECT to_account_id FROM finance_transactions);`,
+  ...['account_id', 'to_account_id'].map(field =>
+    `UPDATE finance_transactions SET ${field} = 'kept_' || ${field} WHERE ${field} GLOB 'demo_*';`),
+  `DELETE FROM finance_accounts WHERE ${demoId};`,
+  'DELETE FROM anniversary_reminders WHERE member_id NOT IN (SELECT id FROM family_members);',
+];
+
 export const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -229,7 +244,20 @@ export const MIGRATIONS: Migration[] = [
     version: 6,
     name: 'wallpaper_crop',
     sql: "ALTER TABLE app_settings ADD COLUMN wallpaper_crop TEXT NOT NULL DEFAULT '';"
+  },
+  {
+    version: 7,
+    name: 'remove_preloaded_examples',
+    sql: `
+      ${DEMO_CLEANUP_STATEMENTS.join('\n')}
+      UPDATE user_profile
+        SET avatar = '👤', nickname = '', profession = '', bio = '', contact = '', links = '[]', custom_fields = '[]'
+        WHERE id = 'current_user' AND avatar = '👨‍💻' AND nickname = '工作台主人'
+          AND profession = '全栈工程师 / 独立开发者'
+          AND bio = '每天写代码、记录生活，享受从容专注的节奏。' AND contact = 'developer@example.com'
+          AND links = '[{"label":"GitHub","url":"https://github.com"},{"label":"开发文档","url":"https://developer.mozilla.org"}]'
+          AND custom_fields = '[{"key":"当前主力设备","value":"Windows 11 PC"},{"key":"常用技术栈","value":"React / TypeScript / Node / SQLite"}]';
+      UPDATE app_settings SET has_cleared_demo_data = 1 WHERE id = 'settings';
+    `
   }
 ];
-
-export const DEMO_DATA_ID_PREFIX = 'demo_';

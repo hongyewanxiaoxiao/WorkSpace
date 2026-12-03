@@ -123,6 +123,8 @@ async function verifyLedger(db, dir) {
   } finally {
     fs.renameSync = rename;
   }
+  db.run(`INSERT INTO finance_accounts (id,name,kind,icon,color,opening_cents)
+    VALUES ('demo_wallet','旧版示例账户','wallet','wallet','blue',0)`);
   await api.ledger.saveEntry(null, { ...base, account_id: 'demo_wallet' });
   assert(db.clearDemoData().success);
   const cleaned = await api.ledger.get();

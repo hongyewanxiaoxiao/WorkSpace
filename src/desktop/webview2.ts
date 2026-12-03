@@ -144,6 +144,7 @@ export async function initializeWebView() {
     });
 
     window.electronAPI = createWorkbenchAPI({
+      setTitleBarColors: (background, text, dark) => host.request('window:setTitleBarColors', background, text, dark),
       invoke: async (channel, ...args) => {
         const handler = handlers.get(channel);
         if (!handler) throw new Error('此工作台操作不可用');

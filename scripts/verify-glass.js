@@ -6,10 +6,10 @@ async function contrast(app, scenario = '') {
       '.app-brand h1',
       '.nav-button[aria-current] span',
       '.nav-button:not([aria-current]) span',
-      '.profile-name small',
+      '.profile-name strong',
       '.header-date span',
       '.hero-content h2',
-      '.dashboard-task-title',
+      '.dashboard-task-title, .task-rows .row-empty',
       '.dashboard-ledger small',
       '.dashboard-aside h3',
     ];
