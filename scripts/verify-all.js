@@ -32,7 +32,14 @@ async function runTests() {
   ['tasks', 'code_logs', 'notes', 'family_members', 'user_profile', 'app_settings', 'schema_migrations', 'ai_providers', 'anniversary_reminders', 'finance_accounts', 'finance_transactions', 'finance_budgets', 'finance_categories'].forEach(tbl => {
     assert(tables.includes(tbl), `必须包含数据表: ${tbl}`);
   });
-  console.log('✓ 数据表及迁移验证通过');
+  for (const table of ['tasks', 'notes', 'code_logs', 'family_members', 'ai_providers', 'finance_accounts', 'finance_transactions', 'finance_budgets']) {
+    assert.strictEqual(dbManager.query(`SELECT COUNT(*) AS count FROM ${table}`)[0].count, 0, `首次启动后 ${table} 应为空`);
+  }
+  assert.deepStrictEqual(
+    dbManager.query('SELECT nickname, profession, bio, contact, links, custom_fields FROM user_profile'),
+    [{ nickname: '', profession: '', bio: '', contact: '', links: '[]', custom_fields: '[]' }],
+  );
+  console.log('✓ 数据表及迁移验证通过，新工作台无预置记录');
 
   // 2. 验证任务新增、状态切换与重启后数据保留
   console.log('\n【验证 2】新增任务、勾选完成与“重启”持久化验证...');
@@ -198,10 +205,11 @@ async function runTests() {
 
   // 6. 验证一键清除演示数据且下次绝不重现
   console.log('\n【验证 6】一键清除示例数据与永久防重现验证...');
+  dbManager.run("INSERT INTO tasks (id,title,created_at,updated_at) VALUES ('demo_fixture','旧版示例',?,?)", [completedAt, completedAt]);
   const clearRes = dbManager.clearDemoData();
   assert(clearRes.success, '清除演示数据必须成功');
 
-  const demoTasksRemaining = dbManager.query("SELECT COUNT(*) as cnt FROM tasks WHERE id LIKE 'demo_%';")[0].cnt;
+  const demoTasksRemaining = dbManager.query("SELECT COUNT(*) as cnt FROM tasks WHERE id GLOB 'demo_*';")[0].cnt;
   assert.strictEqual(demoTasksRemaining, 0, '所有 demo_ 前缀的演示任务必须被清空');
 
   // 再次调用 ensureInitialData 验证绝不重复生成
@@ -267,6 +275,22 @@ async function runTests() {
     }
     source.close();
     legacy.run("INSERT INTO code_logs (id, project, change_date, purpose, content, created_at, updated_at) VALUES ('legacy_log', '工作台', '2026-11-19', '原有记录', '保留', '2026-11-19', '2026-11-19');");
+    legacy.run("INSERT INTO tasks (id,title,created_at,updated_at) VALUES ('demo_legacy_task','旧版示例',?,?)", [completedAt, completedAt]);
+    if (version === 6) {
+      legacy.run("UPDATE user_profile SET nickname='自己的昵称', profession='自己的职业'");
+      legacy.run(`INSERT INTO finance_accounts (id,name,kind,icon,color,opening_cents) VALUES
+        ('demo_legacy_wallet','沿用的账户','wallet','wallet','blue',3000),
+        ('demo_unused_wallet','未使用的示例账户','wallet','wallet','blue',0)`);
+      legacy.run(`INSERT INTO finance_transactions VALUES
+        ('demo_legacy_entry','expense','demo_legacy_wallet',NULL,500,'2026-11-19','餐饮','','示例'),
+        ('legacy_entry','expense','demo_legacy_wallet',NULL,700,'2026-11-19','餐饮','','真实录入')`);
+    } else {
+      legacy.run(`UPDATE user_profile SET avatar='👨‍💻', nickname='工作台主人', profession='全栈工程师 / 独立开发者',
+        bio='每天写代码、记录生活，享受从容专注的节奏。', contact='developer@example.com', links=?, custom_fields=?`, [
+        JSON.stringify([{ label: 'GitHub', url: 'https://github.com' }, { label: '开发文档', url: 'https://developer.mozilla.org' }]),
+        JSON.stringify([{ key: '当前主力设备', value: 'Windows 11 PC' }, { key: '常用技术栈', value: 'React / TypeScript / Node / SQLite' }]),
+      ]);
+    }
     const legacyBytes = Buffer.from(legacy.export());
     legacy.close();
     fs.writeFileSync(legacyPath, legacyBytes);
@@ -275,6 +299,19 @@ async function runTests() {
     process.env.USER_DATA_PATH = directory;
     const upgraded = new DatabaseManager();
     await upgraded.init();
+    const checkLegacyRecords = () => {
+      assert.deepStrictEqual(upgraded.query("SELECT id FROM tasks WHERE id GLOB 'demo_*'"), []);
+      assert.strictEqual(upgraded.query('SELECT nickname FROM user_profile')[0].nickname, version === 6 ? '自己的昵称' : '');
+      if (version === 6) {
+        assert.strictEqual(upgraded.query('SELECT profession FROM user_profile')[0].profession, '自己的职业');
+        assert.deepStrictEqual(upgraded.query('SELECT id, amount_cents, account_id FROM finance_transactions'),
+          [{ id: 'legacy_entry', amount_cents: 700, account_id: 'kept_demo_legacy_wallet' }]);
+        assert.deepStrictEqual(upgraded.query('SELECT id, opening_cents FROM finance_accounts'),
+          [{ id: 'kept_demo_legacy_wallet', opening_cents: 3000 }]);
+        assert.deepStrictEqual(upgraded.query('PRAGMA foreign_key_check'), []);
+      }
+    };
+    checkLegacyRecords();
     assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, MIGRATIONS.at(-1).version);
     assert.strictEqual(upgraded.query('SELECT wallpaper_crop FROM app_settings;')[0].wallpaper_crop, '');
     assert.strictEqual(upgraded.query("SELECT content FROM code_logs WHERE id = 'legacy_log';")[0].content, '保留');
@@ -284,6 +321,7 @@ async function runTests() {
     assert(legacyBytes.equals(fs.readFileSync(path.join(snapshots, upgradeSnapshot))), '升级前快照必须与原文件一致');
     assert(upgraded.restoreBackup(legacyBackup).success, '可以恢复旧版备份并完成迁移');
     assert.strictEqual(upgraded.query('SELECT max(version) AS latest FROM schema_migrations;')[0].latest, MIGRATIONS.at(-1).version);
+    checkLegacyRecords();
   }
   process.env.USER_DATA_PATH = mockUserData;
 

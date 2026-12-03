@@ -26,6 +26,7 @@
   --action-soft: hsl(var(--accent-h, 202) 64% 82% / 0.56);
   --action-line: hsl(var(--accent-h, 202) 46% 51% / 0.54);
   --action-solid: hsl(var(--accent-h, 202) 62% 36%);
+  --title-bar-background: color-mix(in srgb, var(--canvas) 76%, var(--action-solid));
   --success-ink: hsl(160 65% 30%);
   --success-soft: hsl(160 64% 82% / 0.56);
   --success-line: hsl(160 46% 51% / 0.54);

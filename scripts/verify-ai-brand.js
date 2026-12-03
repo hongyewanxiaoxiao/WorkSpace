@@ -14,6 +14,15 @@ async function verifyAIProviders(app) {
     gemini: 'Gemini',
     claude: 'Claude (Anthropic)',
   };
+  await app.run(async names => {
+    for (const [type, name] of Object.entries(names)) {
+      await electronAPI.ai.create({
+        id: `brand_fixture_${type}`, provider_type: type, name,
+        model_name: `验收模型 ${type}`, website_url: 'https://example.com',
+      });
+    }
+  }, templates);
+  await app.client.send('Page.reload');
   await openPage();
   const cards = await app.until(() => {
     const rows = [...document.querySelectorAll('[data-provider-card]')].map(card => {
@@ -31,28 +40,28 @@ async function verifyAIProviders(app) {
   assert(cards.every(row => row.local && row.text.includes('官网入口') && models.every(model => !row.text.includes(model))));
 
   await app.run(async () => {
-    await electronAPI.ai.update('demo_ai_openai', {
+    await electronAPI.ai.update('brand_fixture_openai', {
       name: 'OpenAI / ChatGPT Plus', notes: 'o1 系列模型包含周额度窗口；GPT-4o 具备 3~5 小时滚动重置机制。',
     });
-    await electronAPI.ai.update('demo_ai_gemini', { name: 'Google Gemini (Advanced)' });
-    await electronAPI.ai.update('demo_ai_deepseek', { notes: '手写的供应商值班备注' });
-    await electronAPI.ai.update('demo_ai_claude', { name: '团队的 Claude' });
+    await electronAPI.ai.update('brand_fixture_gemini', { name: 'Google Gemini (Advanced)' });
+    await electronAPI.ai.update('brand_fixture_deepseek', { notes: '手写的供应商值班备注' });
+    await electronAPI.ai.update('brand_fixture_claude', { name: '团队的 Claude' });
   });
   // A reload exercises the same read path for a previously saved or restored profile.
   await app.client.send('Page.reload');
   await openPage();
   const retained = await app.run(async () => {
-    const find = type => document.querySelector(`[data-provider-card="demo_ai_${type}"]`);
+    const find = type => document.querySelector(`[data-provider-card="brand_fixture_${type}"]`);
     const result = await electronAPI.search.global('ChatGPT Plus');
     return {
       names: ['openai', 'gemini', 'claude'].map(type => find(type).querySelector('h3').textContent),
-      search: result.find(item => item.id === 'demo_ai_openai')?.title,
+      search: result.find(item => item.id === 'brand_fixture_openai')?.title,
       note: find('deepseek').textContent.includes('手写的供应商值班备注'),
       oldNoteHidden: !find('openai').textContent.includes('o1 系列模型'),
     };
   });
   assert.deepEqual(retained, { names: ['OpenAI', 'Gemini', '团队的 Claude'], search: 'OpenAI', note: true, oldNoteHidden: true });
-  await app.click('[data-provider-card="demo_ai_openai"] button[title="编辑配置"]');
+  await app.click('[data-provider-card="brand_fixture_openai"] button[title="编辑配置"]');
   assert.equal(await app.run(() => document.querySelector('#provider-name').value), 'OpenAI');
   assert(await app.run(() => {
     const dialog = document.querySelector('.form-dialog[role="dialog"]');

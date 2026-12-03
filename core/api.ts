@@ -5,6 +5,7 @@ interface WorkbenchTransport {
   invoke(channel: string, ...args: unknown[]): Promise<any>;
   onBeforeClose(handler: () => Promise<boolean>): () => void;
   onMaintenance(handler: (error?: string) => void): () => void;
+  setTitleBarColors?(background: number, text: number, dark: boolean): Promise<void>;
 }
 
 export function createWorkbenchAPI(transport: WorkbenchTransport) {
@@ -97,6 +98,7 @@ export function createWorkbenchAPI(transport: WorkbenchTransport) {
       importDialog: () => write('backup:importDialog'),
     },
     system: {
+      setTitleBarColors: transport.setTitleBarColors,
       openUserDataDir: () => transport.invoke('system:openUserDataDir'),
       openExternal: (url: string) => checked('system:openExternal', url),
       notify: (title: string, body: string) => transport.invoke('system:notify', title, body),

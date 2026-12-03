@@ -19,9 +19,15 @@ namespace Workbench
         private static extern bool ShowWindow(IntPtr window, int command);
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr window);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
         private const string ResourceHost = "workbench.invalid";
         private const string AppPage = "https://" + ResourceHost + "/index.html";
+        private const int ImmersiveDarkMode = 20;
+        private const int CaptionColor = 35;
+        private const int CaptionTextColor = 36;
+        private const int DefaultDwmColor = -1;
         private readonly WebView2 browser;
         private readonly NotifyIcon tray;
         private readonly ContextMenuStrip trayMenu;
@@ -44,6 +50,9 @@ namespace Workbench
         private bool dialogOpen;
         private bool closeWillExit;
         private string closeToken;
+        private int titleBarBackground = DefaultDwmColor;
+        private int titleBarText = DefaultDwmColor;
+        private bool darkTitleBar;
 
         internal WorkbenchWindow(string installation, string profile, int testPort, StorageBridge storage, bool isolated, bool autoStart)
         {
@@ -96,6 +105,30 @@ namespace Workbench
         {
             MinimumSize = ScaledWindow(980, 640, e.DeviceDpiNew);
             base.OnDpiChanged(e);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (titleBarBackground != DefaultDwmColor) ApplyTitleBarColors();
+        }
+
+        protected override void OnSystemColorsChanged(EventArgs e)
+        {
+            base.OnSystemColorsChanged(e);
+            if (IsHandleCreated && titleBarBackground != DefaultDwmColor) ApplyTitleBarColors();
+        }
+
+        private void ApplyTitleBarColors()
+        {
+            var highContrast = SystemInformation.HighContrast;
+            var dark = !highContrast && darkTitleBar ? 1 : 0;
+            var background = highContrast ? DefaultDwmColor : titleBarBackground;
+            var text = highContrast ? DefaultDwmColor : titleBarText;
+            DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref dark, sizeof(int));
+            // Older Windows builds ignore custom caption colors and keep their native frame.
+            DwmSetWindowAttribute(Handle, CaptionColor, ref background, sizeof(int));
+            DwmSetWindowAttribute(Handle, CaptionTextColor, ref text, sizeof(int));
         }
 
         protected override async void OnShown(EventArgs e)
@@ -276,6 +309,15 @@ namespace Workbench
                 case "wallpaper:discard":
                     WallpaperFiles.Discard(storage.DataDirectory, TextArgument(args, 0, 64));
                     return null;
+                case "window:setTitleBarColors":
+                    var background = ColorArgument(args, 0);
+                    var text = ColorArgument(args, 1);
+                    var dark = BooleanArgument(args, 2);
+                    titleBarBackground = background;
+                    titleBarText = text;
+                    darkTitleBar = dark;
+                    ApplyTitleBarColors();
+                    return null;
                 case "system:notify":
                     tray.Visible = true;
                     tray.ShowBalloonTip(6000, TextArgument(args, 0, 63),
@@ -311,6 +353,14 @@ namespace Workbench
         {
             if (index >= args.Length || !(args[index] is bool)) throw new ArgumentException("无效的工作台操作参数。");
             return (bool)args[index];
+        }
+
+        private static int ColorArgument(object[] args, int index)
+        {
+            if (index >= args.Length || !(args[index] is int) || (int)args[index] < 0 || (int)args[index] > 0xffffff)
+                throw new ArgumentException("无效的标题栏颜色。");
+            var color = Color.FromArgb(unchecked((int)0xff000000) | (int)args[index]);
+            return ColorTranslator.ToWin32(color);
         }
 
         private object ChooseWallpaper(bool preview)
