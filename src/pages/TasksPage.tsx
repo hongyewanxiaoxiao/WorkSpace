@@ -1,12 +1,11 @@
 import { Picker } from '../components/common/Picker';
 import { Checkbox, Checkmark } from '../components/common/Checkbox';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { Task, Priority, TaskStatus, SubTask } from '../types';
 import {
   Plus,
   Search,
-  Filter,
   CheckCircle2,
   Clock,
   Trash2,
@@ -28,6 +27,7 @@ import { EmptyState } from '../components/common/EmptyState';
 type TaskTab = 'all' | 'today' | 'in_progress' | 'overdue' | 'completed' | 'archived' | 'trash';
 const baseCategories = ['工作', '代码', '学习', '生活'];
 const scopeFor = (tab: TaskTab) => tab === 'trash' || tab === 'archived' ? tab : 'active';
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export const TasksPage: React.FC = () => {
   const { notes, openRecord, tasks, refreshTasks, showToast, today: todayStr, recordTarget, consumeRecordTarget } = useWorkbench();
@@ -41,6 +41,8 @@ export const TasksPage: React.FC = () => {
   // Modal State
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const actingRef = useRef(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
 
   // Form State
@@ -208,41 +210,38 @@ export const TasksPage: React.FC = () => {
   }, [recordTarget, tasks, consumeRecordTarget, showToast]);
 
   const sourceNote = editingTask?.source_note_id && notes.find(note => note.id === editingTask.source_note_id);
-  const archive = async (task: Task) => {
+  const runAction = async (work: () => Promise<void>, failPrefix: string) => {
+    if (actingRef.current) return;
+    actingRef.current = true;
     try {
-      await window.electronAPI.tasks.update(task.id,{is_archived: task.is_archived ? 0 : 1});
-      await refreshTasks();
-      showToast(task.is_archived ? '已移回任务列表' : '任务已归档');
-    } catch (error) { showToast(String(error),'error'); }
+      await work();
+    } catch (error) {
+      showToast(`${failPrefix}: ${errorText(error)}`, 'error');
+    } finally {
+      actingRef.current = false;
+    }
   };
+
+  const archive = (task: Task) => runAction(async () => {
+    await window.electronAPI.tasks.update(task.id, { is_archived: task.is_archived ? 0 : 1 });
+    await refreshTasks();
+    showToast(task.is_archived ? '已移回任务列表' : '任务已归档');
+  }, '归档失败');
 
   // Toggle task completion
-  const handleToggleTaskStatus = async (task: Task) => {
-    try {
-      const newStatus = task.status === 'completed' ? 'todo' : 'completed';
-      await window.electronAPI.tasks.toggleStatus(task.id, newStatus);
-      await refreshTasks();
-
-      if (newStatus === 'completed') {
-        showToast('任务已完成！');
-      } else {
-        showToast('已取消完成，恢复为待办');
-      }
-    } catch (err: any) {
-      showToast(`操作失败: ${err.message}`, 'error');
-    }
-  };
+  const handleToggleTaskStatus = (task: Task) => runAction(async () => {
+    const newStatus = task.status === 'completed' ? 'todo' : 'completed';
+    await window.electronAPI.tasks.toggleStatus(task.id, newStatus);
+    await refreshTasks();
+    showToast(newStatus === 'completed' ? '任务已完成！' : '已取消完成，恢复为待办');
+  }, '操作失败');
 
   // Quick update task plan date
-  const handleQuickUpdateDate = async (taskId: string, newDate: string) => {
-    try {
-      await window.electronAPI.tasks.update(taskId, { plan_date: newDate || null });
-      await refreshTasks();
-      showToast(newDate ? `计划日期已修改为 ${newDate}` : '已清除计划日期');
-    } catch (err: any) {
-      showToast(`修改日期失败: ${err.message}`, 'error');
-    }
-  };
+  const handleQuickUpdateDate = (taskId: string, newDate: string) => runAction(async () => {
+    await window.electronAPI.tasks.update(taskId, { plan_date: newDate || null });
+    await refreshTasks();
+    showToast(newDate ? `计划日期已修改为 ${newDate}` : '已清除计划日期');
+  }, '修改日期失败');
 
   // Toggle Subtask
   const handleToggleSubtask = (idx: number) => {
@@ -271,7 +270,7 @@ export const TasksPage: React.FC = () => {
   // Save Task (Create or Update)
   const handleSaveTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (savingRef.current) return;
     if (!formTitle.trim()) {
       showToast('请输入任务标题', 'info');
       return;
@@ -296,6 +295,7 @@ export const TasksPage: React.FC = () => {
       subtasks,
     };
 
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editingTask) {
@@ -307,34 +307,27 @@ export const TasksPage: React.FC = () => {
       }
       setModalOpen(false);
       await refreshTasks();
-    } catch (err: any) {
-      showToast(`保存失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`保存失败: ${errorText(error)}`, 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   // Delete to Trash
-  const handleDeleteTask = async (id: string) => {
-    try {
-      await window.electronAPI.tasks.delete(id, false);
-      await refreshTasks();
-      showToast('任务已移至回收站（可随时恢复）');
-    } catch (err: any) {
-      showToast(`删除失败: ${err.message}`, 'error');
-    }
-  };
+  const handleDeleteTask = (id: string) => runAction(async () => {
+    await window.electronAPI.tasks.delete(id, false);
+    await refreshTasks();
+    showToast('任务已移至回收站（可随时恢复）');
+  }, '删除失败');
 
   // Restore from Trash
-  const handleRestoreTask = async (id: string) => {
-    try {
-      await window.electronAPI.tasks.restore(id);
-      await refreshTasks();
-      showToast('任务已成功恢复！');
-    } catch (err: any) {
-      showToast(`恢复失败: ${err.message}`, 'error');
-    }
-  };
+  const handleRestoreTask = (id: string) => runAction(async () => {
+    await window.electronAPI.tasks.restore(id);
+    await refreshTasks();
+    showToast('任务已成功恢复！');
+  }, '恢复失败');
 
   // Permanent Delete
   const handlePermanentDelete = async (id: string) => {
@@ -343,8 +336,8 @@ export const TasksPage: React.FC = () => {
       await refreshTasks();
       showToast('任务已彻底删除');
       setConfirmDeleteId(null);
-    } catch (err: any) {
-      showToast(`删除失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`删除失败: ${errorText(error)}`, 'error');
     }
   };
 
@@ -355,8 +348,8 @@ export const TasksPage: React.FC = () => {
       await refreshTasks();
       showToast('回收站已清空');
       setConfirmEmptyTrash(false);
-    } catch (err: any) {
-      showToast(`清空失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`清空失败: ${errorText(error)}`, 'error');
     }
   };
 
@@ -403,6 +396,7 @@ export const TasksPage: React.FC = () => {
               { id: 'trash', label: '回收站', count: tabCounts.trash },
             ].map((tab) => (
               <button
+                type="button"
                 key={tab.id}
                 aria-pressed={activeTab === tab.id}
                 onClick={() => {
@@ -418,7 +412,7 @@ export const TasksPage: React.FC = () => {
               >
                 <span>{tab.label}</span>
                 <span
-                  className={`text-xs px-1.5 py-0.2 rounded-full font-bold ${
+                  className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${
                     tab.highlight
                       ? 'bg-warning-soft text-warning-ink'
                       : activeTab === tab.id
@@ -434,6 +428,7 @@ export const TasksPage: React.FC = () => {
 
           {activeTab === 'trash' && tabCounts.trash > 0 && (
             <button
+              type="button"
               onClick={() => setConfirmEmptyTrash(true)}
               className="px-3 py-1 text-xs text-danger-ink hover:bg-danger-soft rounded-lg font-medium transition-colors border border-danger-line"
             >
@@ -446,19 +441,20 @@ export const TasksPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row items-center gap-2.5">
           {/* Search Input */}
           <div className="relative flex-1 w-full">
-            <Search className="w-4 h-4 text-secondary absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-secondary absolute left-3 top-2.5 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索任务标题、描述、标签或项目..."
-              className="w-full bg-wash border border-stroke rounded-lg pl-9 pr-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line"
+              className="w-full bg-wash border border-stroke rounded-lg pl-9 pr-8 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="清除任务搜索"
-                className="absolute right-2.5 top-2 text-secondary hover:text-secondary"
+                className="absolute right-2.5 top-2 text-secondary hover:text-ink transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -556,8 +552,8 @@ export const TasksPage: React.FC = () => {
                     isCompleted
                       ? 'border-stroke bg-wash opacity-75'
                       : isOverdue
-                      ? 'border-warning-line hover:border-warning-line'
-                      : 'border-stroke hover:border-stroke'
+                      ? 'border-warning-line'
+                      : 'border-stroke hover:border-action-line'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -647,7 +643,7 @@ export const TasksPage: React.FC = () => {
                           <div className="flex items-center gap-1">
                             <Tag className="w-3 h-3 text-secondary" />
                             {task.tags.map((tag) => (
-                              <span key={tag} className="text-secondary bg-wash px-1.5 py-0.2 rounded">
+                              <span key={tag} className="text-secondary bg-wash px-1.5 py-0.5 rounded">
                                 #{tag}
                               </span>
                             ))}
@@ -687,6 +683,7 @@ export const TasksPage: React.FC = () => {
                       <>
                         <button type="button" className="icon-button" title={task.is_archived?'取消归档':'归档任务'} aria-label={task.is_archived?'取消归档':'归档任务'} onClick={()=>void archive(task)}><Archive size={16}/></button>
                         <button
+                          type="button"
                           title="编辑任务"
                           onClick={() => handleOpenEdit(task)}
                           className="p-1.5 text-secondary hover:text-action-ink hover:bg-action-soft rounded-lg transition-colors"
@@ -694,8 +691,9 @@ export const TasksPage: React.FC = () => {
                           <Edit2 className="w-4 h-4" />
                         </button>
                         <button
+                          type="button"
                           title="移入回收站"
-                          onClick={() => handleDeleteTask(task.id)}
+                          onClick={() => void handleDeleteTask(task.id)}
                           className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -704,14 +702,16 @@ export const TasksPage: React.FC = () => {
                     ) : (
                       <>
                         <button
+                          type="button"
                           title="恢复任务"
-                          onClick={() => handleRestoreTask(task.id)}
-                          className="px-2.5 py-1 text-xs text-action-ink bg-action-soft hover:bg-action-soft rounded-lg font-medium transition-colors flex items-center gap-1"
+                          onClick={() => void handleRestoreTask(task.id)}
+                          className="button small text-action-ink bg-action-soft border-action-line"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>恢复</span>
                         </button>
                         <button
+                          type="button"
                           title="彻底删除"
                           onClick={() => setConfirmDeleteId(task.id)}
                           className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
@@ -738,9 +738,10 @@ export const TasksPage: React.FC = () => {
                 {editingTask ? '编辑任务' : '新建任务'}
               </h3>
               <button
+                type="button"
                 onClick={() => { if (!saving) setModalOpen(false); }}
                 aria-label="关闭任务编辑器"
-                className="p-1 text-secondary hover:text-secondary rounded-lg"
+                className="icon-button"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -923,7 +924,7 @@ export const TasksPage: React.FC = () => {
                     value={newSubtaskInput}
                     onChange={(e) => setNewSubtaskInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                         e.preventDefault();
                         handleAddSubtask();
                       }
@@ -934,7 +935,7 @@ export const TasksPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleAddSubtask}
-                    className="px-3 py-1.5 text-xs bg-raised hover:bg-raised rounded-lg font-medium text-ink"
+                    className="button small"
                   >
                     添加
                   </button>
@@ -945,15 +946,16 @@ export const TasksPage: React.FC = () => {
               <div className="pt-3 border-t border-rule flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => { if (!saving) setModalOpen(false); }}
-                  className="px-4 py-2 text-xs font-medium text-secondary bg-wash hover:bg-raised rounded-lg transition-colors"
+                  className="button"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-onsolid bg-action-solid hover:bg-action-solid rounded-lg transition-colors shadow-sm"
+                  className="button primary"
                 >
                   {saving ? '保存中…' : '保存任务'}
                 </button>

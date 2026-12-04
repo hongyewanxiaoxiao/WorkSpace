@@ -63,8 +63,12 @@
 .ledger-toolbar .tab-bar {
   background: var(--surface);
   padding: 4px;
-  border-radius: 14px;
+  border-radius: 16px;
   border: 1px solid var(--border);
+}
+.ledger-toolbar .tab-bar > button,
+.ledger-toolbar .tab-bar > .glass-indicator {
+  border-radius: 11px;
 }
 .ledger-panel {
   padding: 18px 20px;
@@ -102,7 +106,12 @@
   flex: 1;
   min-width: 0;
   text-align: left;
-  padding: 10px 3px;
+  padding: 10px 8px;
+  border-radius: 11px;
+  transition: background-color 140ms var(--ease-out);
+}
+.ledger-record:hover {
+  background: var(--wash);
 }
 .ledger-record > span:nth-child(2) {
   flex: 1;
@@ -156,6 +165,10 @@
   gap: 10px;
   min-width: 0;
   padding: 17px 20px;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+.account-card:hover {
+  border-color: var(--action-line);
 }
 [data-color='jade'] {
   --account-tone: var(--success-ink);
@@ -221,19 +234,28 @@
   width: 132px;
   max-height: 135px;
   justify-self: center;
+  animation: amount-in 180ms ease-out;
+}
+.category-ring circle {
+  transition: opacity 160ms var(--ease-out), stroke-width 160ms var(--ease-out);
+  cursor: pointer;
 }
 .category-ring text {
   fill: var(--text);
   font-size: 12px;
-}
-.category-ring {
-  animation: amount-in 180ms ease-out;
+  font-weight: 650;
 }
 .chart-key > div {
   display: flex;
   gap: 6px;
   align-items: center;
-  padding: 3px 0;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: background-color 140ms var(--ease-out);
+}
+.chart-key > div:hover,
+.chart-key > div:focus-visible {
+  background: var(--wash);
 }
 .chart-key i,
 .trend-legend i {
@@ -258,6 +280,9 @@
 .trend-legend i:first-child,
 .trend-bars i[data-kind='income'] {
   background: #288979;
+}
+.trend-legend i:nth-child(2) {
+  margin-left: 8px;
 }
 .trend-legend i:nth-child(2),
 .trend-bars i[data-kind='expense'] {
@@ -294,14 +319,25 @@
   width: 100%;
   border-radius: 6px 6px 0 0;
   transform-origin: bottom;
-  transition: transform 220ms var(--ease-out);
+  transition: transform 220ms var(--ease-out), filter 140ms var(--ease-out);
+}
+.trend-bars > div:hover i,
+.trend-bars > div:focus-visible i {
+  filter: brightness(1.12);
 }
 .distribution > div {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 7px;
-  margin-top: 13px;
+  margin-top: 8px;
+  padding: 6px;
+  border-radius: 9px;
+  transition: background-color 140ms var(--ease-out);
+}
+.distribution > div:hover,
+.distribution > div:focus-visible {
+  background: var(--wash);
 }
 .distribution .meter {
   flex-basis: 100%;

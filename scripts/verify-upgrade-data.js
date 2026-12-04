@@ -8,6 +8,8 @@ const { registerHandlers } = require('../dist-electron/core/handlers');
 const { createWorkbenchAPI } = require('../dist-electron/core/api');
 const { deliverNewReminders } = require('../dist-electron/core/lib/reminders');
 const { createMaintenance } = require('../dist-electron/core/lib/maintenance');
+const { parseCents } = require('../dist-electron/core/finance');
+const initSqlJs = require('sql.js');
 const tmp = fs.realpathSync(os.tmpdir()),
   root = fs.mkdtempSync(path.join(tmp, 'workbench-bundle-'));
 const bytesHash = (b) => createHash('sha256').update(b).digest('hex');
@@ -120,9 +122,97 @@ async function verifyOverlappingReminders() {
     assert.equal(messages.filter(body => body.includes(name)).length, 1);
 }
 
+async function verifyAuditRegressions() {
+  assert(Object.is(parseCents('-0'), 0), 'parseCents(-0) must normalize to +0');
+  assert(Object.is(parseCents('-0.00'), 0), 'parseCents(-0.00) must normalize to +0');
+
+  const { database, api } = await workspace('audit-regressions');
+  const writeOrig = database.storage.writeDatabase.bind(database.storage);
+  let diskWrites = 0;
+  database.storage.writeDatabase = (bytes) => { diskWrites++; writeOrig(bytes); };
+
+  // Fresh startup ai:getAll and zero-row DML must not trigger redundant full-DB writes.
+  assert.equal((await api.ai.getAll()).length, 0);
+  await api.tasks.emptyTrash();
+  await api.ledger.setBudget('2099-01', 0);
+  assert.equal(diskWrites, 0, 'read-only ai:getAll and no-op DML should not write disk');
+
+  // runBatch must atomically roll back partial statements on mid-batch constraint error.
+  const beforeCount = database.query('SELECT COUNT(*) AS n FROM tasks')[0].n;
+  assert.throws(() => database.runBatch([
+    ["INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('tx_ok', '应回滚', '2026-01-01', '2026-01-01')"],
+    ["INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('tx_ok', '重复主键', '2026-01-01', '2026-01-01')"],
+  ]));
+  assert.equal(database.query('SELECT COUNT(*) AS n FROM tasks')[0].n, beforeCount, 'failed runBatch must roll back');
+  assert.equal(diskWrites, 0, 'failed runBatch should not write disk');
+
+  // Non-string enum type confusion, blank names, invalid birth_year, and boolean flag coercion.
+  await assert.rejects(api.settings.update({ theme: ['dark'] }), /主题/);
+  await assert.rejects(api.settings.update({ accent_color: ['blue'] }), /强调色/);
+  await assert.rejects(api.family.create({ name: '   ', calendar_type: 'solar', month: 3, day: 15 }), /姓名/);
+  await assert.rejects(api.family.create({ name: '异常年份', calendar_type: 'solar', month: 3, day: 15, birth_year: 0 }), /年份/);
+  await assert.rejects(api.ai.create({ name: '  ' }), /名称/);
+  const boolTask = (await api.tasks.create({ title: '布尔标记测试', project: '核心架构审计', is_archived: true })).id;
+  assert.equal((await api.tasks.getAll({ includeArchived: true })).find(t => t.id === boolTask).is_archived, 1);
+  assert((await api.search.global('核心架构审计')).some(r => r.id === boolTask), 'global search must match task project');
+  const archivedNote = (await api.notes.save({ title: '归档检索标记', content: 'body', is_archived: true })).id;
+  const noteHit = (await api.search.global('归档检索标记')).find(r => r.id === archivedNote);
+  assert(noteHit?.subtitle.includes('已归档'), 'global search note subtitle should reflect archived state');
+
+  // ai:update with explicit undefined fields must still persist expired quota rollover.
+  const aiId = (await api.ai.create({ name: '过期滚动校验', limit_5h: 10, used_5h: 7, reset_5h_at: new Date(0).toISOString() })).id;
+  await api.ai.update(aiId, { name: '过期滚动校验2', used_5h: undefined });
+  const updatedAi = (await api.ai.getAll()).find(p => p.id === aiId);
+  assert.equal(updatedAi.used_5h, 0);
+  assert.equal(updatedAi.reset_5h_at, null);
+
+  // Legacy empty-string JSON columns in remind_days / notify_lead_days must not crash reads or reminders.
+  const emptyJsonFam = (await api.family.create({ name: '空串提醒', calendar_type: 'solar', month: 6, day: 15, remind_days: null })).id;
+  database.run("UPDATE family_members SET remind_days = '' WHERE id = ?", [emptyJsonFam]);
+  database.run("UPDATE app_settings SET notify_lead_days = '' WHERE id = 'settings'");
+  assert.equal((await api.family.getAll()).find(f => f.id === emptyJsonFam).remind_days, null);
+  const delivered = [];
+  await deliverNewReminders(database, msgs => { delivered.push(...msgs); return true; }, new Date(2027, 5, 15, 9));
+  assert(delivered.some(m => m.includes('空串提醒')));
+
+  // validateRestoredRecords must reject NULL calendar_type, solar 4/31, and invalid birth_year.
+  const SQL = await initSqlJs();
+  const baseBytes = fs.readFileSync(database.getDbPath());
+  for (const [label, sql] of [
+    ['null-cal', `UPDATE family_members SET calendar_type = NULL WHERE id = '${emptyJsonFam}'`],
+    ['solar-4-31', `UPDATE family_members SET calendar_type = 'solar', month = 4, day = 31 WHERE id = '${emptyJsonFam}'`],
+    ['bad-year', `UPDATE family_members SET birth_year = 0 WHERE id = '${emptyJsonFam}'`],
+  ]) {
+    const mutated = new SQL.Database(Uint8Array.from(baseBytes));
+    mutated.run(sql);
+    const badPath = path.join(root, `invalid-${label}.db`);
+    fs.writeFileSync(badPath, mutated.export());
+    mutated.close();
+    assert(!database.restoreBackup(badPath).success, `restore should reject ${label}`);
+  }
+
+  // Overlapping power-resume maintenance(true) during an in-flight scan must still publish refresh.
+  await api.settings.update({ auto_backup: false });
+  const now = new Date();
+  await api.family.create({ name: '恢复信号测试', calendar_type: 'solar', month: now.getMonth() + 1, day: now.getDate(), remind_days: [0], is_anniversary: 1 });
+  let releaseNotify;
+  let publishes = 0;
+  const maintain = createMaintenance(database, async () => {
+    await new Promise(resolve => { releaseNotify = resolve; });
+    return true;
+  }, () => { publishes++; });
+  const firstScan = maintain(false);
+  assert.equal(typeof releaseNotify, 'function');
+  void maintain(true);
+  releaseNotify();
+  await firstScan;
+  assert.equal(publishes, 1, 'overlapping resume during in-flight scan must trigger publish');
+}
+
 (async () => {
   await verifyCloseDuringWrites();
   await verifyOverlappingReminders();
+  await verifyAuditRegressions();
   const a = await workspace('source'),
     name = 'wall-' + 'a'.repeat(32) + '.png';
   await verifyTaskContract(a);

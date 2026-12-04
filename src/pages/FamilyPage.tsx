@@ -1,22 +1,19 @@
 import { Picker, SuggestInput } from '../components/common/Picker';
 import { Checkbox } from '../components/common/Checkbox';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { FamilyMember } from '../types';
 import {
   Heart,
   Plus,
-  Calendar,
   Gift,
   Bell,
   Sparkles,
   Trash2,
   Edit2,
   X,
-  Cake,
   AlertCircle,
-  Clock,
-  Compass,
+  Search,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Dialog } from '../components/common/Dialog';
@@ -26,6 +23,7 @@ import { nextOccurrence } from '../../core/lib/lunar';
 
 const upcoming = (item: FamilyMember) => item.days_remaining !== undefined && item.days_remaining >= 0 && item.days_remaining <= 14;
 const daysLabel = (days: number) => days < 0 ? `已过 ${-days} 天` : days ? `还有 ${days} 天` : '今天';
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export const FamilyPage: React.FC = () => {
   const { settings, familyMembers, refreshFamily, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
@@ -37,6 +35,7 @@ export const FamilyPage: React.FC = () => {
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [editingItem, setEditingItem] = useState<FamilyMember | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -62,6 +61,18 @@ export const FamilyPage: React.FC = () => {
 
   // Relationships presets
   const relationshipPresets = ['母亲', '父亲', '伴侣', '孩子', '祖父', '祖母', '兄弟姐妹', '好友', '重要伙伴', '其他'];
+
+  const tabCounts = useMemo(() => {
+    const counts = { all: familyMembers.length, upcoming: 0, lunar: 0, birthday: 0, anniversary: 0, solar: 0 };
+    for (const f of familyMembers) {
+      if (upcoming(f)) counts.upcoming++;
+      if (f.calendar_type === 'lunar') counts.lunar++;
+      else counts.solar++;
+      if (f.is_anniversary) counts.anniversary++;
+      else counts.birthday++;
+    }
+    return counts;
+  }, [familyMembers]);
 
   // Filter items
   const filteredList = useMemo(() => {
@@ -164,13 +175,14 @@ export const FamilyPage: React.FC = () => {
   // Save Item
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (savingRef.current) return;
     if (!formName.trim()) {
       showToast('请输入姓名或纪念日名称', 'info');
       return;
     }
 
-    const birthYear = formBirthYear.trim() ? parseInt(formBirthYear.trim(), 10) : null;
+    const parsedYear = formBirthYear.trim() ? parseInt(formBirthYear.trim(), 10) : null;
+    const birthYear = parsedYear !== null && Number.isInteger(parsedYear) ? parsedYear : null;
 
     const payload = {
       name: formName.trim(),
@@ -186,6 +198,7 @@ export const FamilyPage: React.FC = () => {
       notes: formNotes.trim(),
     };
 
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editingItem) {
@@ -197,9 +210,10 @@ export const FamilyPage: React.FC = () => {
       }
       setModalOpen(false);
       await refreshFamily();
-    } catch (err: any) {
-      showToast(`保存失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`保存失败: ${errorText(error)}`, 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -211,8 +225,8 @@ export const FamilyPage: React.FC = () => {
       await refreshFamily();
       showToast('已删除记录');
       setConfirmDeleteId(null);
-    } catch (err: any) {
-      showToast(`删除失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`删除失败: ${errorText(error)}`, 'error');
     }
   };
 
@@ -237,38 +251,18 @@ export const FamilyPage: React.FC = () => {
         {/* Tabs */}
         <div data-tabs className="flex items-center gap-1 text-xs flex-wrap">
           {[
-            { id: 'all', label: '全部', count: familyMembers.length },
-            {
-              id: 'upcoming',
-              label: '14天内临近',
-              count: familyMembers.filter(upcoming).length,
-              highlight: true,
-            },
-            {
-              id: 'lunar',
-              label: '🏮 农历日程',
-              count: familyMembers.filter((f) => f.calendar_type === 'lunar').length,
-            },
-            {
-              id: 'birthday',
-              label: '家人生日',
-              count: familyMembers.filter((f) => !f.is_anniversary).length,
-            },
-            {
-              id: 'anniversary',
-              label: '纪念日',
-              count: familyMembers.filter((f) => f.is_anniversary).length,
-            },
-            {
-              id: 'solar',
-              label: '公历日程',
-              count: familyMembers.filter((f) => f.calendar_type === 'solar').length,
-            },
+            { id: 'all', label: '全部', count: tabCounts.all },
+            { id: 'upcoming', label: '14天内临近', count: tabCounts.upcoming, highlight: true },
+            { id: 'lunar', label: '🏮 农历日程', count: tabCounts.lunar },
+            { id: 'birthday', label: '家人生日', count: tabCounts.birthday },
+            { id: 'anniversary', label: '纪念日', count: tabCounts.anniversary },
+            { id: 'solar', label: '公历日程', count: tabCounts.solar },
           ].map((tab) => (
             <button
+              type="button"
               key={tab.id}
               aria-pressed={filterType === tab.id}
-              onClick={() => setFilterType(tab.id as any)}
+              onClick={() => setFilterType(tab.id as typeof filterType)}
               className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
                 filterType === tab.id
                   ? 'bg-danger-soft text-danger-ink font-semibold shadow-xs'
@@ -277,7 +271,7 @@ export const FamilyPage: React.FC = () => {
             >
               <span>{tab.label}</span>
               <span
-                className={`text-xs px-1.5 py-0.2 rounded-full font-bold ${
+                className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${
                   tab.highlight && tab.count > 0
                     ? 'bg-danger-soft text-danger-ink'
                     : filterType === tab.id
@@ -293,13 +287,24 @@ export const FamilyPage: React.FC = () => {
 
         {/* Search */}
         <div className="relative w-full sm:w-64">
+          <Search className="w-3.5 h-3.5 text-secondary absolute left-3 top-2.5 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索姓名、农历、生肖、礼物..."
-            className="w-full bg-wash border border-stroke rounded-lg px-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-danger-line"
+            className="w-full bg-wash border border-stroke rounded-lg pl-8 pr-7 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-danger-line"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="清除纪念日搜索"
+              className="absolute right-2 top-2 text-secondary hover:text-ink transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -329,7 +334,7 @@ export const FamilyPage: React.FC = () => {
                     ? 'border-danger-line ring-2 ring-danger-line bg-danger-soft'
                     : isUrgent
                     ? 'border-warning-line'
-                    : 'border-stroke hover:border-stroke'
+                    : 'border-stroke hover:border-action-line'
                 }`}
               >
                 <div>
@@ -342,7 +347,7 @@ export const FamilyPage: React.FC = () => {
                       <div>
                         <div className="flex items-center gap-1.5">
                           <h3 className="text-sm font-bold text-ink">{item.name}</h3>
-                          <span className="text-xs px-1.5 py-0.2 rounded bg-wash text-secondary font-medium">
+                          <span className="text-xs px-1.5 py-0.5 rounded bg-wash text-secondary font-medium">
                             {item.relationship}
                           </span>
                         </div>
@@ -350,17 +355,17 @@ export const FamilyPage: React.FC = () => {
                         {/* Calendar Badge & Festival */}
                         <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                           {isLunar ? (
-                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-warning-soft text-warning-ink border border-warning-line">
+                            <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-warning-soft text-warning-ink border border-warning-line">
                               🏮 农历
                             </span>
                           ) : (
-                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-sky-soft text-sky-ink border border-sky-line">
+                            <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-sky-soft text-sky-ink border border-sky-line">
                               ☀️ 公历
                             </span>
                           )}
 
                           {item.festival && (
-                            <span className="px-1.5 py-0.2 rounded text-xs font-bold bg-danger-soft text-danger-ink border border-danger-line">
+                            <span className="px-1.5 py-0.5 rounded text-xs font-bold bg-danger-soft text-danger-ink border border-danger-line">
                               🏮 {item.festival}
                             </span>
                           )}
@@ -371,7 +376,7 @@ export const FamilyPage: React.FC = () => {
                     {/* Countdown pill */}
                     <div className="text-right shrink-0">
                       <span
-                        className={`inline-block px-2.5 py-0.8 rounded-full text-xs font-bold ${
+                        className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold ${
                           isToday
                             ? 'bg-danger-solid text-onsolid animate-pulse shadow-sm'
                             : isUrgent
@@ -417,13 +422,13 @@ export const FamilyPage: React.FC = () => {
 
                     {/* Shengxiao & Age if birth year provided */}
                     {(item.shengxiao || (item.upcoming_age !== null && item.upcoming_age !== undefined)) && (
-                      <div className="flex items-center justify-between text-xs bg-warning-soft border border-warning-line rounded-lg px-2 py-1 text-warning-ink font-medium">
-                        <span>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs bg-warning-soft border border-warning-line rounded-lg px-2 py-1 text-warning-ink font-medium">
+                        <span className="min-w-0">
                           🐾 属相：属{item.shengxiao || '未知'}
                           {item.ganzhi ? ` (${item.birth_year}年·${item.ganzhi}年)` : item.birth_year ? ` (${item.birth_year}年)` : ''}
                         </span>
                         {item.upcoming_age !== null && item.upcoming_age !== undefined && (
-                          <span className="text-danger-ink font-bold">
+                          <span className="text-danger-ink font-bold whitespace-nowrap shrink-0">
                             满 {item.upcoming_age} 周岁
                           </span>
                         )}
@@ -442,7 +447,7 @@ export const FamilyPage: React.FC = () => {
                   {/* Notes & Gifts */}
                   {item.notes && (
                     <div className="mt-2.5 text-xs text-secondary bg-warning-soft border border-warning-line p-2.5 rounded-lg leading-relaxed">
-                      <span className="font-bold text-warning-ink block mb-0.5 flex items-center gap-1">
+                      <span className="font-bold text-warning-ink mb-0.5 flex items-center gap-1">
                         <Gift className="w-3.5 h-3.5 text-warning-ink" />
                         <span>喜好与礼物清单：</span>
                       </span>
@@ -460,16 +465,18 @@ export const FamilyPage: React.FC = () => {
 
                   <div className="flex items-center gap-1">
                     <button
+                      type="button"
                       title="编辑"
                       onClick={() => handleOpenEdit(item)}
-                      className="p-1 hover:text-action-ink rounded"
+                      className="p-1.5 hover:text-action-ink hover:bg-action-soft rounded-lg transition-colors"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
                     <button
+                      type="button"
                       title="删除"
                       onClick={() => setConfirmDeleteId(item.id)}
-                      className="p-1 hover:text-danger-ink rounded"
+                      className="p-1.5 hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -489,9 +496,10 @@ export const FamilyPage: React.FC = () => {
                 <span>{editingItem ? '编辑家人资料或纪念日' : '添加家人资料或纪念日'}</span>
               </h3>
               <button
+                type="button"
                 onClick={() => { if (!saving) setModalOpen(false); }}
                 aria-label="关闭家人和纪念日编辑器"
-                className="p-1 text-secondary hover:text-secondary rounded-lg"
+                className="icon-button"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -564,11 +572,11 @@ export const FamilyPage: React.FC = () => {
                     className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                       formCalendarType === 'lunar'
                         ? 'bg-warning-soft text-warning-ink border-warning-line shadow-sm ring-1 ring-warning-line'
-                        : 'bg-wash text-secondary border-stroke hover:bg-wash'
+                        : 'bg-wash text-secondary border-stroke hover:bg-raised'
                     }`}
                   >
                     <span>🏮 农历 (阴历)</span>
-                    <span className="text-xs px-1 py-0.2 rounded bg-warning-soft text-warning-ink font-bold">
+                    <span className="text-xs px-1 py-0.5 rounded bg-warning-soft text-warning-ink font-bold">
                       推荐
                     </span>
                   </button>
@@ -580,11 +588,11 @@ export const FamilyPage: React.FC = () => {
                     className={`py-2 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                       formCalendarType === 'solar'
                         ? 'bg-sky-soft text-sky-ink border-sky-line shadow-sm ring-1 ring-sky-line'
-                        : 'bg-wash text-secondary border-stroke hover:bg-wash'
+                        : 'bg-wash text-secondary border-stroke hover:bg-raised'
                     }`}
                   >
                     <span>☀️ 公历 (阳历)</span>
-                    <span className="text-xs px-1 py-0.2 rounded bg-raised text-ink">
+                    <span className="text-xs px-1 py-0.5 rounded bg-raised text-ink">
                       常用
                     </span>
                   </button>
@@ -691,7 +699,7 @@ export const FamilyPage: React.FC = () => {
                       <Sparkles className="w-3.5 h-3.5 text-warning-ink" />
                       <span>实时换算与庆祝预览</span>
                     </span>
-                    <span className="text-xs px-2 py-0.2 rounded-full font-bold bg-warning-soft text-warning-ink">
+                    <span className="text-xs px-2 py-0.5 rounded-full font-bold bg-warning-soft text-warning-ink">
                       {daysLabel(livePreview.diff_days)}
                     </span>
                   </div>
@@ -756,7 +764,7 @@ export const FamilyPage: React.FC = () => {
                         className={`px-3 py-1 text-xs rounded-lg border transition-colors ${
                           checked
                             ? 'bg-danger-soft text-danger-ink border-danger-line font-semibold'
-                            : 'bg-wash text-secondary border-stroke hover:bg-wash'
+                            : 'bg-wash text-secondary border-stroke hover:bg-raised'
                         }`}
                       >
                         {lead.label}
@@ -784,15 +792,16 @@ export const FamilyPage: React.FC = () => {
               <div className="pt-3 border-t border-rule flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => { if (!saving) setModalOpen(false); }}
-                  className="px-4 py-2 text-xs text-secondary bg-wash hover:bg-raised rounded-lg"
+                  className="button"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-onsolid bg-danger-solid hover:bg-danger-solid rounded-lg shadow-sm"
+                  className="button danger"
                 >
                   {saving ? '保存中…' : '保存记录'}
                 </button>

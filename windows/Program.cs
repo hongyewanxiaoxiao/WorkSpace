@@ -36,13 +36,16 @@ namespace Workbench
         private static void Run(string[] args)
         {
             var installation = AppDomain.CurrentDomain.BaseDirectory;
-            var selectedData = Option(args, "--data-dir=") ?? Environment.GetEnvironmentVariable(DataOverride);
+            var cliData = Option(args, "--data-dir=");
+            var selectedData = !String.IsNullOrEmpty(cliData) ? cliData : Environment.GetEnvironmentVariable(DataOverride);
             var isolated = !String.IsNullOrEmpty(selectedData);
             var dataDirectory = isolated ? AbsolutePath(selectedData) : Path.Combine(installation, "data");
             var legacyDirectory = isolated ? Environment.GetEnvironmentVariable(LegacyOverride) :
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "my-workbench");
             if (!String.IsNullOrEmpty(legacyDirectory)) legacyDirectory = AbsolutePath(legacyDirectory);
             else legacyDirectory = null;
+            if (legacyDirectory != null && String.Equals(legacyDirectory, AbsolutePath(dataDirectory), StringComparison.OrdinalIgnoreCase))
+                legacyDirectory = null;
 
             int testPort = 0;
             var testPortOption = Option(args, "--test-port=");

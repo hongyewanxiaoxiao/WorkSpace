@@ -28,11 +28,15 @@ export function SettingsPage() {
     }
   };
 
-  const update = (changes: Partial<AppSettings>) =>
+  const update = (changes: Partial<AppSettings>, onFailure?: () => void) =>
     action('settings', async () => {
-      await window.electronAPI.settings.update(changes);
-      await refreshSettings();
-      showToast('设置已保存');
+      try {
+        await window.electronAPI.settings.update(changes);
+        if (await refreshSettings()) showToast('设置已保存');
+      } catch (error) {
+        onFailure?.();
+        throw error;
+      }
     });
 
   const backup = (mode: 'export' | 'database' | 'import') =>
@@ -45,7 +49,7 @@ export function SettingsPage() {
       if (result.success) {
         if (mode === 'import') await refreshAll();
         showToast(mode !== 'import' ? `已导出备份：${result.filePath}` : result.message || '已恢复备份');
-      } else if (result.message !== '操作已取消') {
+      } else if (!result.canceled && result.message !== '操作已取消') {
         showToast(result.message || '备份操作未完成', 'error');
       }
     });
@@ -119,7 +123,7 @@ export function SettingsPage() {
               <input
                 type="checkbox"
                 role="switch"
-                checked={!!settings?.startup_silent_to_tray}
+                checked={Boolean(settings?.startup_silent_to_tray && settings?.launch_at_startup && settings?.minimize_to_tray)}
                 disabled={disabled || !settings?.launch_at_startup || !settings?.minimize_to_tray}
                 onChange={(event) => void update({ startup_silent_to_tray: event.target.checked })}
               />
@@ -156,19 +160,21 @@ export function SettingsPage() {
                 defaultValue={settings?.backup_retention_days || 7}
                 disabled={disabled}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter') event.currentTarget.blur();
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
                 }}
                 onBlur={(event) => {
-                  const days = event.currentTarget.valueAsNumber;
+                  const input = event.currentTarget;
+                  const days = input.valueAsNumber;
+                  const fallback = String(settings?.backup_retention_days || 7);
                   if (
                     Number.isInteger(days) &&
                     days >= 1 &&
                     days <= 365 &&
                     days !== settings?.backup_retention_days
                   ) {
-                    void update({ backup_retention_days: days });
+                    void update({ backup_retention_days: days }, () => { input.value = fallback; });
                   } else {
-                    event.currentTarget.value = String(settings?.backup_retention_days || 7);
+                    input.value = fallback;
                   }
                 }}
               />
@@ -211,7 +217,7 @@ export function SettingsPage() {
               <button
                 type="button"
                 className="button"
-                disabled={!settings}
+                disabled={disabled}
                 onClick={() =>
                   void action('folder', async () => {
                     await window.electronAPI.system.openUserDataDir();

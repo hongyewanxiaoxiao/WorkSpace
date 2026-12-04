@@ -1,4 +1,4 @@
-import { dialog, net, protocol } from 'electron';
+import { BrowserWindow, dialog, net, protocol } from 'electron';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -36,10 +36,13 @@ function matches(ext: string, b: Buffer) {
 export async function importWallpaper(data: string, source: string, preview = false) {
   const ext = path.extname(source).toLowerCase();
   const name = (preview ? 'draft-' : 'wall-') + randomUUID().replace(/-/g, '') + ext;
+  if (!(preview ? wallpaperDraftName : mediaName).test(name)) throw new Error('文件内容与壁纸格式不符');
   const input = await fs.open(source, 'r');
   try {
-    const size = (await input.stat()).size;
-    if (size < 12 || size > 256 * 1024 * 1024) throw new Error('请选择 256 MB 以内的图片或视频');
+    const stat = await input.stat();
+    if (!stat.isFile() || stat.size < 12 || stat.size > 256 * 1024 * 1024)
+      throw new Error('请选择 256 MB 以内的图片或视频');
+    const size = stat.size;
     const header = Buffer.alloc(Math.min(size, 64));
     await input.read(header, 0, header.length, 0);
     if (!matches(ext, header)) throw new Error('文件内容与壁纸格式不符');
@@ -51,12 +54,17 @@ export async function importWallpaper(data: string, source: string, preview = fa
       while (offset < size) {
         const { bytesRead } = await input.read(buffer, 0, Math.min(size - offset, buffer.length), offset);
         if (!bytesRead) throw new Error('读取壁纸中断');
-        await out.writeFile(buffer.subarray(0, bytesRead));
+        let written = 0;
+        while (written < bytesRead) {
+          const result = await out.write(buffer, written, bytesRead - written, offset + written);
+          written += result.bytesWritten;
+        }
         offset += bytesRead;
       }
+      await out.sync();
     } catch (error) {
-      await out.close();
-      await fs.unlink(target);
+      await out.close().catch(() => {});
+      await fs.unlink(target).catch(() => {});
       throw error;
     }
     await out.close();
@@ -66,31 +74,38 @@ export async function importWallpaper(data: string, source: string, preview = fa
   }
 }
 export async function chooseWallpaper(data: string, preview: boolean) {
-  const result = await dialog.showOpenDialog({
+  const options: Electron.OpenDialogOptions = {
     title: '选择本地壁纸',
     properties: ['openFile'],
     filters: [
       { name: '图片与视频', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'mp4', 'webm'] },
     ],
-  });
+  };
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+  const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
   return result.canceled ? null : importWallpaper(data, result.filePaths[0], preview);
 }
 export async function copyWallpaperDraft(data: string, name: string) {
   if (!wallpaperDraftName.test(name)) throw new Error('壁纸预览文件已失效');
   const source = path.join(await directory(data), name);
-  if (!(await fs.lstat(source)).isFile()) throw new Error('壁纸预览文件已失效');
+  const stat = await fs.lstat(source).catch(() => null);
+  if (!stat?.isFile()) throw new Error('壁纸预览文件已失效');
   return importWallpaper(data, source);
 }
 export async function discardWallpaper(data: string, name: string) {
-  if (mediaName.test(name) || wallpaperDraftName.test(name))
-    await fs.rm(path.join(await directory(data), name), { force: true });
+  if (!(mediaName.test(name) || wallpaperDraftName.test(name))) return;
+  const target = path.join(await directory(data), name);
+  const stat = await fs.lstat(target).catch(() => null);
+  if (stat?.isFile()) await fs.unlink(target);
 }
 export async function registerMedia(data: string) {
   try {
     const dir = await directory(data);
     for (const name of await fs.readdir(dir)) {
       if (!wallpaperDraftName.test(name)) continue;
-      await fs.rm(path.join(dir, name), { force: true }).catch(error => console.warn('壁纸预览文件暂未清理', error));
+      const target = path.join(dir, name);
+      const stat = await fs.lstat(target).catch(() => null);
+      if (stat?.isFile()) await fs.unlink(target).catch(error => console.warn('壁纸预览文件暂未清理', error));
     }
   } catch (error) {
     console.warn('壁纸预览目录暂不可用', error);

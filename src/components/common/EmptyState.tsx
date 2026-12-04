@@ -25,8 +25,9 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       {description && <p className="text-xs text-secondary mt-1 max-w-sm">{description}</p>}
       {actionText && onAction && (
         <button
+          type="button"
           onClick={onAction}
-          className="mt-4 px-3.5 py-1.5 text-xs font-medium text-onsolid bg-action-solid hover:bg-action-solid rounded-lg transition-colors shadow-sm"
+          className="button primary small mt-4"
         >
           {actionText}
         </button>

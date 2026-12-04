@@ -65,6 +65,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:Ap
   const draftSavers = useRef(new Set<() => Promise<boolean>>());
   const navigation = useRef(0);
   const reads = useRef(new Map<string, number>());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const registerDraftSaver = useCallback((save: () => Promise<boolean>) => {
     draftSavers.current.add(save);
@@ -104,11 +109,11 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:Ap
     reads.current.set(name, request);
     try {
       const value = await load();
-      if (reads.current.get(name) !== request) return false;
+      if (!mounted.current || reads.current.get(name) !== request) return false;
       apply(value);
       return true;
     } catch (error) {
-      if (reads.current.get(name) === request) {
+      if (mounted.current && reads.current.get(name) === request) {
         console.error(name, error);
         showToast(`${name}未能加载`, 'error', () => void fetchLatest(name, load, apply));
       }
@@ -168,15 +173,22 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:Ap
       const now = new Date();
       setToday(formatDateYMD(now));
       const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-      midnight = window.setTimeout(updateDate, next.getTime() - now.getTime());
+      midnight = window.setTimeout(updateDate, Math.max(50, next.getTime() - now.getTime() + 50));
     };
     const onFocus = () => {
       updateDate();
       void refreshAIProviders();
     };
+    const onVisibility = () => {
+      updateDate();
+      if (!document.hidden && document.documentElement.dataset.hostHidden !== 'true') {
+        void refreshAIProviders();
+      }
+    };
     updateDate();
     window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', updateDate);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('workbench-visibility', onVisibility);
     const stopClose = window.electronAPI?.system.onBeforeClose(saveDraft);
     const stopMaintenance = window.electronAPI?.system.onMaintenance(error => {
       updateDate();
@@ -186,7 +198,8 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:Ap
     return () => {
       clearTimeout(midnight);
       window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', updateDate);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('workbench-visibility', onVisibility);
       stopClose?.();
       stopMaintenance?.();
     };
@@ -220,13 +233,20 @@ export const WorkbenchProvider: React.FC<{ children: React.ReactNode; initial:Ap
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [openSearch, closeSearch, ready]);
 
+  const value = useMemo<WorkbenchContextType>(() => ({
+    ready, today, currentTab, setCurrentTab, openRecord, recordTarget, consumeRecordTarget, registerDraftSaver,
+    book, refreshBook, tasks, refreshTasks, notes, refreshNotes, familyMembers, refreshFamily, aiProviders, refreshAIProviders,
+    userProfile, refreshProfile, settings, refreshSettings, refreshAll, showToast,
+    searchOpen, searchText, openSearch, closeSearch, quickCaptureOpen, setQuickCaptureOpen,
+  }), [
+    ready, today, currentTab, setCurrentTab, openRecord, recordTarget, consumeRecordTarget, registerDraftSaver,
+    book, refreshBook, tasks, refreshTasks, notes, refreshNotes, familyMembers, refreshFamily, aiProviders, refreshAIProviders,
+    userProfile, refreshProfile, settings, refreshSettings, refreshAll, showToast,
+    searchOpen, searchText, openSearch, closeSearch, quickCaptureOpen,
+  ]);
+
   return (
-    <WorkbenchContext.Provider value={{
-      ready, today, currentTab, setCurrentTab, openRecord, recordTarget, consumeRecordTarget, registerDraftSaver,
-      book, refreshBook, tasks, refreshTasks, notes, refreshNotes, familyMembers, refreshFamily, aiProviders, refreshAIProviders,
-      userProfile, refreshProfile, settings, refreshSettings, refreshAll, showToast,
-      searchOpen, searchText, openSearch, closeSearch, quickCaptureOpen, setQuickCaptureOpen,
-    }}>
+    <WorkbenchContext.Provider value={value}>
       {children}
     </WorkbenchContext.Provider>
   );

@@ -53,7 +53,20 @@ export function QuickCaptureModal() {
         <div className="tab-bar">
           <button type="button" aria-pressed={type === 'note'} onClick={() => setType('note')} disabled={pending}><NotebookPen size={16} />随手记</button>
           <button type="button" aria-pressed={type === 'task'} onClick={() => setType('task')} disabled={pending}><ClipboardList size={16} />今日任务</button>
-          <button type="button" disabled={pending} onClick={async () => { if (await openRecord('ledger','new')) close(); }}>记一笔</button>
+          <button type="button" disabled={pending} onClick={async () => {
+            if (saving.current) return;
+            saving.current = true;
+            setPending(true);
+            try {
+              if (await openRecord('ledger', 'new')) {
+                setContent('');
+                setQuickCaptureOpen(false);
+              }
+            } finally {
+              saving.current = false;
+              setPending(false);
+            }
+          }}>记一笔</button>
         </div>
         <textarea data-initial-focus rows={5} aria-label="记录内容" value={content} disabled={pending}
           onChange={event => setContent(event.target.value)}

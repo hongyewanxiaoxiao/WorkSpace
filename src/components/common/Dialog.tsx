@@ -20,6 +20,9 @@ export function Dialog({ title, children, onClose, className = '' }: DialogProps
 
   useLayoutEffect(() => {
     const layer = overlay.current!, shell = layer.parentElement!, previous = document.activeElement;
+    const mountSeq = String((Number(shell.dataset.modalSeq) || 0) + 1);
+    shell.dataset.modalSeq = mountSeq;
+    for (const stale of shell.querySelectorAll<HTMLElement>(':scope > .dialog-leaving')) stale.remove();
     function syncBackground() {
       const current = shell.querySelectorAll<HTMLElement>(':scope > [data-modal-open]');
       const top = current[current.length - 1];
@@ -37,7 +40,7 @@ export function Dialog({ title, children, onClose, className = '' }: DialogProps
       if (previous instanceof HTMLElement && previous.isConnected && !previous.closest('[inert]')) previous.focus({ preventScroll: true });
       if (!layer.isConnected || document.documentElement.dataset.reduced === 'true') return;
       queueMicrotask(() => {
-        if (layer.isConnected || !shell.isConnected) return;
+        if (layer.isConnected || !shell.isConnected || shell.dataset.modalSeq !== mountSeq) return;
         layer.inert = true;
         layer.setAttribute('aria-hidden','true');
         layer.classList.add('dialog-leaving');
@@ -55,8 +58,10 @@ export function Dialog({ title, children, onClose, className = '' }: DialogProps
       onClose();
     } else if (event.key === 'Tab') {
       const elements = Array.from(panel.current?.querySelectorAll<HTMLElement>(
-        'button,input,textarea,select,a[href],[tabindex="0"]'
-      ) ?? []).filter(element => element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0);
+        'button,input,textarea,select,a[href],summary,[tabindex]:not([tabindex="-1"])'
+      ) ?? []).filter(element =>
+        element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]') && element.getClientRects().length > 0
+      );
       const first = elements[0];
       const last = elements[elements.length - 1];
       const focused = document.activeElement;
@@ -74,7 +79,7 @@ export function Dialog({ title, children, onClose, className = '' }: DialogProps
   };
 
   return createPortal(
-    <div ref={overlay} className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div ref={overlay} className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget && event.button === 0) onClose(); }}>
       <section ref={panel} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
         className={`modal-panel ${className}`} onKeyDown={keyDown}>
         <PortalContainer.Provider value={overlay}>

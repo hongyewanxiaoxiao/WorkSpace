@@ -75,6 +75,16 @@ function attachFallback(registry: SVGDefsElement) {
   const dirty = new Set<HTMLElement>();
   function render() {
     frame = 0;
+    const ratio = window.devicePixelRatio;
+    const updates: Array<{
+      el: HTMLElement;
+      saved: { filter: SVGFilterElement; key: string };
+      width: number;
+      height: number;
+      radius: number;
+      rim: number;
+      key: string;
+    }> = [];
     for (const el of dirty) {
       const saved = active.get(el);
       if (!saved || !el.isConnected) continue;
@@ -87,9 +97,12 @@ function attachFallback(registry: SVGDefsElement) {
         parseFloat(getComputedStyle(el).borderTopLeftRadius) || 14
       );
       const rim = Math.min(12, Math.max(5, Math.round(radius * 0.47)));
-      const ratio = window.devicePixelRatio;
       const key = [width, height, radius, rim, ratio].join('/');
       if (key === saved.key) continue;
+      updates.push({ el, saved, width, height, radius, rim, key });
+    }
+    dirty.clear();
+    for (const { el, saved, width, height, radius, rim, key } of updates) {
       saved.key = key;
       const img = saved.filter.firstElementChild!;
       img.setAttribute('width', String(width));
@@ -98,7 +111,6 @@ function attachFallback(registry: SVGDefsElement) {
       saved.filter.lastElementChild!.setAttribute('scale', String(rim * 3.1));
       el.style.setProperty('--lens-filter', 'url("#' + saved.filter.id + '")');
     }
-    dirty.clear();
   }
   const mark = (el: HTMLElement) => {
     dirty.add(el);

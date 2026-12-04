@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { appearanceDefaults, defaultWallpaperCrop, mediaName, wallpaperPresets } from '../../core/appearance';
 import { GlassRange } from '../components/common/GlassRange';
 import { useWorkbench } from '../contexts/WorkbenchContext';
@@ -76,6 +76,7 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     return saving.current;
   }, [refreshSettings, showToast]);
   useEffect(() => registerDraftSaver(flush), [flush, registerDraftSaver]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const origin = useRef<{x:number;y:number}>();
   const change = useCallback((patch: Partial<Options>, point?: {x:number;y:number}) => {
     if (patch.theme) origin.current = point;
@@ -102,7 +103,7 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
     return () => window.removeEventListener('click',chooseDuringTransition,true);
   }, [change]);
   const importingRef = useRef(false);
-  const importLocal = async () => {
+  const importLocal = useCallback(async () => {
     if (importingRef.current) return;
     importingRef.current = true;
     setImporting(true);
@@ -117,9 +118,9 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       importingRef.current = false;
       setImporting(false);
     }
-  };
-  const options = { ...defaults, ...settings, ...overlay };
-  const editWallpaperCrop = () => setCropTarget({ name: options.wallpaper, draft: false });
+  }, [flush, showToast]);
+  const options = useMemo(() => ({ ...defaults, ...settings, ...overlay }), [settings, overlay]);
+  const editWallpaperCrop = useCallback(() => setCropTarget({ name: options.wallpaper, draft: false }), [options.wallpaper]);
   const systemDark = useMedia('(prefers-color-scheme: dark)'),
     systemReduced = useMedia('(prefers-reduced-motion: reduce)');
   const dark = options.theme === 'dark' || (options.theme === 'system' && systemDark);
@@ -159,8 +160,11 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       if (run===epoch.current) { delete root.dataset.themeMotion; themeRun.current=null; }
     });
   }, [dark, reduced, options.lightweight, !!settings]);
+  const contextValue = useMemo<AppearanceState>(() => ({
+    options, dark, reduced, flush, change, importLocal, editWallpaperCrop, importing,
+  }), [options, dark, reduced, flush, change, importLocal, editWallpaperCrop, importing]);
   return (
-    <Context.Provider value={{ options, dark, reduced, flush, change, importLocal, editWallpaperCrop, importing }}>
+    <Context.Provider value={contextValue}>
       {children}
       {cropTarget && <WallpaperCropDialog key={cropTarget.name} name={cropTarget.name} blur={options.wallpaper_blur}
         initial={(!cropTarget.draft && options.wallpaper_crop) || defaultWallpaperCrop}

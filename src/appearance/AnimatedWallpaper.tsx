@@ -87,7 +87,7 @@ export function AnimatedWallpaper({
           const first = el.dataset.frame === undefined;
           index = frame;
           el.dataset.frame = String(frame);
-          remaining = Math.max(1, (image.duration ?? 100000) / 1000);
+          remaining = Math.max(10, (image.duration || 100000) / 1000);
           if (first) callbacks.current.onSample(el);
         } finally {
           image.close();

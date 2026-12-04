@@ -166,6 +166,7 @@ export interface GlobalSearchResult {
 
 export interface BackupResult {
   success: boolean;
+  canceled?: boolean;
   message?: string;
   filePath?: string;
   count?: number;

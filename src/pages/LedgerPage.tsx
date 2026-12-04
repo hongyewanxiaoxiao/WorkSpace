@@ -19,7 +19,6 @@ import {
   monthSummary,
   type Account,
   type Entry,
-  type EntryKind,
 } from '../../core/finance';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { AccountEditor, BudgetEditor, EntryEditor } from '../ledger/Editors';
@@ -55,6 +54,8 @@ export function LedgerPage() {
       if (row) {
         setTab('accounts');
         setEditor({ kind: 'account', row });
+      } else {
+        showToast('找不到这条记录', 'info');
       }
     } else {
       const row = book.entries.find((t) => t.id === id);
@@ -66,10 +67,12 @@ export function LedgerPage() {
         setKind('');
         setQuery('');
         setEditor({ kind: 'entry', row });
+      } else {
+        showToast('找不到这条记录', 'info');
       }
     }
     consumeRecordTarget(recordTarget);
-  }, [recordTarget, book, consumeRecordTarget]);
+  }, [recordTarget, book, consumeRecordTarget, showToast]);
   const accounts = useMemo(() => new Map(book.accounts.map(a => [a.id, a])), [book.accounts]);
   const rows = useMemo(() => {
     if (tab !== 'entries') return [];
@@ -111,7 +114,7 @@ export function LedgerPage() {
               }}
             />
           </label>
-          <button className="button primary" onClick={startEntry}>
+          <button type="button" className="button primary" onClick={startEntry}>
             <Plus size={17} />
             记一笔
           </button>
@@ -142,13 +145,13 @@ export function LedgerPage() {
             ['accounts', '资金账户'],
             ['insights', '统计与预算'],
           ].map(([id, label]) => (
-            <button key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
+            <button type="button" key={id} aria-pressed={tab === id} onClick={() => setTab(id)}>
               {label}
             </button>
           ))}
         </div>
         {tab === 'accounts' && (
-          <button className="button small state-enter" onClick={() => setEditor({ kind: 'account' })}>
+          <button type="button" className="button small state-enter" onClick={() => setEditor({ kind: 'account' })}>
             <Plus size={16} />
             新建账户
           </button>
@@ -198,7 +201,7 @@ export function LedgerPage() {
             <React.Fragment key={t.id}>
               {rows[i - 1]?.day !== t.day && <h4 className="ledger-day">{t.day}</h4>}
               <div className="ledger-row">
-                <button className="ledger-record" onClick={() => setEditor({ kind: 'entry', row: t })}>
+                <button type="button" className="ledger-record" onClick={() => setEditor({ kind: 'entry', row: t })}>
                   <span className="entry-badge" data-kind={t.kind}>
                     {entryLabels[t.kind]}
                   </span>
@@ -222,6 +225,7 @@ export function LedgerPage() {
                   </b>
                 </button>
                 <button
+                  type="button"
                   className="icon-button"
                   aria-label={'删除账单 ' + (t.merchant || t.category || '转账')}
                   onClick={() => setRemove(t)}
@@ -242,6 +246,7 @@ export function LedgerPage() {
             const Icon = icons[a.icon as keyof typeof icons] ?? Wallet;
             return (
               <button
+                type="button"
                 className="surface account-card"
                 data-color={a.color}
                 key={a.id}

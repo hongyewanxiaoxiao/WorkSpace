@@ -90,6 +90,7 @@ function createStorage(proxy: StorageProxy): DatabaseStorage {
     exportFull: (token,bytes,media) => {call('exportFull',token,(media ?? '')+'\n'+encode(bytes));},
     stageFull: token => {
       const response=call('stageFull',token), divider=response.indexOf('\n');
+      if (divider < 0) throw new Error('备份暂存响应无效');
       return {media:response.slice(0,divider)||null,bytes:decode(response.slice(divider+1))};
     },
     installFull: () => call('installFull') || null,
@@ -115,17 +116,27 @@ export async function initializeWebView() {
     const handlers = new Map<string, WorkbenchHandler>();
     const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
     const runMaintenance = createMaintenance(db,
-      (title, body) => host.request<boolean>('system:notify', title, body),
+      (title, body) => host.request<boolean>('system:notify', title.slice(0, 63), body.slice(0, 255)),
       error => { for (const listener of maintenanceHandlers) listener(error); });
 
-    async function syncTray() {
-      try {
-        const [settings] = db.query("SELECT minimize_to_tray, close_to_tray, launch_at_startup, startup_silent_to_tray FROM app_settings WHERE id = 'settings';");
-        await host.request('tray:configure', Boolean(settings?.minimize_to_tray), Boolean(settings?.close_to_tray), Boolean(settings?.startup_silent_to_tray && settings?.launch_at_startup));
-        await host.request('startup:configure', Boolean(settings?.launch_at_startup));
-      } catch (error) {
-        for (const listener of maintenanceHandlers) listener(`托盘设置更新失败：${describe(error)}`);
-      }
+    let syncingTray: Promise<void> | null = null;
+    let traySyncPending = false;
+    function syncTray(): Promise<void> {
+      traySyncPending = true;
+      if (syncingTray) return syncingTray;
+      syncingTray = (async () => {
+        while (traySyncPending) {
+          traySyncPending = false;
+          try {
+            const [settings] = db.query("SELECT minimize_to_tray, close_to_tray, launch_at_startup, startup_silent_to_tray FROM app_settings WHERE id = 'settings';");
+            await host.request('tray:configure', Boolean(settings?.minimize_to_tray), Boolean(settings?.close_to_tray), Boolean(settings?.startup_silent_to_tray && settings?.launch_at_startup));
+            await host.request('startup:configure', Boolean(settings?.launch_at_startup));
+          } catch (error) {
+            for (const listener of maintenanceHandlers) listener(`托盘设置更新失败：${describe(error)}`);
+          }
+        }
+      })().finally(() => { syncingTray = null; });
+      return syncingTray;
     }
 
     registerHandlers(db, (channel, handler) => handlers.set(channel, handler), {
@@ -140,7 +151,7 @@ export async function initializeWebView() {
       openExternal: url => host.request('system:openExternal', url),
     }, change => {
       if (change === 'settings') void syncTray().then(() => runMaintenance());
-      else void runMaintenance();
+      else if (change === 'maintenance') void runMaintenance();
     });
 
     window.electronAPI = createWorkbenchAPI({
@@ -171,7 +182,9 @@ export async function initializeWebView() {
     });
 
     await syncTray();
-    return () => host.request('app:ready');
+    return async () => {
+      await host.request('app:ready');
+    };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     void host.request('app:failed', `请检查工作台数据目录和备份。\n\n${detail}`.slice(0, 5000))

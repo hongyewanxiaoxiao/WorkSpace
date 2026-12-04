@@ -95,9 +95,13 @@ function validateRestoredRecords(db: SqlJsDatabase) {
       }
     } finally { rows.free(); }
   }
-  if (db.exec(`SELECT id FROM family_members WHERE calendar_type NOT IN ('solar','lunar')
-    OR month NOT BETWEEN 1 AND 12 OR day NOT BETWEEN 1 AND 31 OR typeof(month)!='integer' OR typeof(day)!='integer'
-    OR (calendar_type='lunar' AND day>30) LIMIT 1`).length) throw new Error('备份含无效的生日或纪念日日期');
+  if (db.exec(`SELECT id FROM family_members WHERE calendar_type IS NULL OR calendar_type NOT IN ('solar','lunar')
+    OR typeof(month)!='integer' OR typeof(day)!='integer'
+    OR month NOT BETWEEN 1 AND 12 OR day NOT BETWEEN 1 AND 31
+    OR (calendar_type='lunar' AND day>30)
+    OR (calendar_type='solar' AND ((month IN (4,6,9,11) AND day>30) OR (month=2 AND day>29)))
+    OR (birth_year IS NOT NULL AND (typeof(birth_year)!='integer' OR birth_year NOT BETWEEN 1 AND 9999))
+    LIMIT 1`).length) throw new Error('备份含无效的生日或纪念日日期');
 }
 
 export class DatabaseManager {
@@ -252,17 +256,29 @@ export class DatabaseManager {
     }
   }
 
-  // sql.js keeps a live copy in memory. Restore that copy if persisting the change fails.
-  private change(operation: (db: SqlJsDatabase) => void): void {
+  // Wrap mutations in an explicit SQLite transaction so statement failures roll back in-memory
+  // without reloading WASM, and restore from the persisted image if writing to disk fails.
+  private change(operation: (db: SqlJsDatabase) => boolean | void): void {
     if (!this.db || !this.sqlite) throw new Error('数据库未初始化');
     const active = this.db;
-    if (!this.persisted) {
-      operation(active);
-      return;
-    }
-
+    let modified = true;
+    active.run('BEGIN;');
     try {
-      operation(active);
+      modified = operation(active) !== false;
+      active.run('COMMIT;');
+    } catch (error) {
+      try {
+        active.run('ROLLBACK;');
+      } catch {
+        if (this.persisted) {
+          this.db = new this.sqlite.Database(this.persisted);
+          active.close();
+        }
+      }
+      throw error;
+    }
+    if (!this.persisted || !modified) return;
+    try {
       this.saveToDisk();
     } catch (error) {
       this.db = new this.sqlite.Database(this.persisted);
@@ -272,19 +288,27 @@ export class DatabaseManager {
   }
 
   public run(sql: string, params: any[] = [], requireRow = false): boolean {
+    const isDml = /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
     this.change(db => {
       db.run(sql, params);
-      if (requireRow && db.getRowsModified() === 0) {
+      const changed = db.getRowsModified();
+      if (requireRow && changed === 0) {
         throw new Error('记录已不存在，请刷新后重试');
       }
+      return !isDml || changed > 0;
     });
     return true;
   }
 
   public runBatch(statements: Statement[]): void {
     if (statements.length === 0) return;
+    const allDml = statements.every(([sql]) => /^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql));
     this.change(db => {
+      const before = allDml ? Number(db.exec('SELECT total_changes();')[0]?.values[0][0] ?? 0) : 0;
       for (const [sql, params = []] of statements) db.run(sql, params);
+      if (!allDml) return true;
+      const after = Number(db.exec('SELECT total_changes();')[0]?.values[0][0] ?? 0);
+      return after !== before;
     });
   }
 
@@ -292,7 +316,7 @@ export class DatabaseManager {
     const [settings] = this.query(
       "SELECT auto_backup, last_backup_at, backup_retention_days FROM app_settings WHERE id = 'settings';"
     );
-    if (!settings?.auto_backup || !this.db) return false;
+    if (!settings?.auto_backup || !this.db || !this.persisted) return false;
 
     const today = formatDateYMD(now);
     const name = `workbench_auto_backup_${today}.db`;

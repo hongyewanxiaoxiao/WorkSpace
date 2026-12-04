@@ -73,9 +73,15 @@ function requestClose(action: 'hide' | 'quit') {
   }, 5000);
 }
 
+function syncTheme() {
+  const [appearance] = db.query("SELECT theme FROM app_settings WHERE id='settings'");
+  const theme = appearance?.theme;
+  nativeTheme.themeSource = theme === 'dark' || theme === 'light' || theme === 'system' ? theme : 'system';
+}
+
 async function createWindow() {
-  const [appearance]=db.query("SELECT theme FROM app_settings WHERE id='settings'");
-  const dark=appearance?.theme==='dark' || (appearance?.theme==='system' && nativeTheme.shouldUseDarkColors);
+  syncTheme();
+  const dark = nativeTheme.shouldUseDarkColors;
   mainWindow = new BrowserWindow({
     width: 1260,
     height: 840,
@@ -95,7 +101,7 @@ async function createWindow() {
   Menu.setApplicationMenu(null);
   mainWindow.once('ready-to-show', () => {
     const [settings] = db.query('SELECT launch_at_startup,startup_silent_to_tray FROM app_settings WHERE id=?',['settings']);
-    if (!(pendingAutoStart && tray && settings.launch_at_startup && settings.startup_silent_to_tray)) showWindow();
+    if (!(pendingAutoStart && tray && settings?.launch_at_startup && settings?.startup_silent_to_tray)) showWindow();
     pendingAutoStart = false;
   });
   mainWindow.on('minimize', () => {
@@ -106,7 +112,11 @@ async function createWindow() {
     event.preventDefault();
     requestClose(tray && closeToTray ? 'hide' : 'quit');
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => {
+    clearTimeout(closeTimer);
+    closeAction = null;
+    mainWindow = null;
+  });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (url !== mainWindow?.webContents.getURL()) event.preventDefault();
   });
@@ -209,20 +219,41 @@ if (dataPathError !== undefined) {
     }
     await db.init(legacyDataDirectory);
     await registerMedia(db.getDataDir());
+    const sendMaintenance = (error?: string) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('workbench:maintenance', error);
+    };
     const runMaintenance = createMaintenance(db, (title, content) => {
       if (!tray) return false;
       tray.displayBalloon({ title, content, iconType: 'info', respectQuietTime: true });
       return true;
     }, error => {
       if (error) console.error(error);
-      mainWindow?.webContents.send('workbench:maintenance', error);
+      sendMaintenance(error);
     });
-    const syncStartup = () => configureStartup(Boolean(db.query("SELECT launch_at_startup FROM app_settings WHERE id='settings'")[0]?.launch_at_startup));
+    let startupSyncing: Promise<void> | null = null;
+    let startupSyncPending = false;
+    const syncStartup = () => {
+      startupSyncPending = true;
+      if (startupSyncing) return startupSyncing;
+      startupSyncing = (async () => {
+        while (startupSyncPending) {
+          startupSyncPending = false;
+          const [settings] = db.query("SELECT launch_at_startup FROM app_settings WHERE id='settings'");
+          await configureStartup(Boolean(settings?.launch_at_startup));
+        }
+      })().finally(() => { startupSyncing = null; });
+      return startupSyncing;
+    };
     await syncStartup();
     registerIpcHandlers(db, change => {
+      if (change === 'theme') {
+        syncTheme();
+        return;
+      }
       if (change === 'settings') {
+        syncTheme();
         syncTray();
-        void syncStartup().catch(error => mainWindow?.webContents.send('workbench:maintenance',String(error)));
+        void syncStartup().catch(error => sendMaintenance(String(error)));
       }
       void runMaintenance();
     }, configureStartup);
@@ -230,7 +261,10 @@ if (dataPathError !== undefined) {
     await createWindow();
     runMaintenance();
     const timer = setInterval(runMaintenance, 30_000);
-    app.once('will-quit', () => clearInterval(timer));
+    app.once('will-quit', () => {
+      clearTimeout(closeTimer);
+      clearInterval(timer);
+    });
     powerMonitor.on('resume', () => runMaintenance(true));
   }).catch(error => {
     dialog.showErrorBox('无法打开工作台', `请检查工作台数据目录和备份。\n\n${error instanceof Error ? error.message : String(error)}`);

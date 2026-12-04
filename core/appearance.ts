@@ -39,36 +39,41 @@ export function readWallpaperCrop(raw: string): WallpaperCrop | null {
   return null;
 }
 
+const accentColors = new Set(['blue', 'green', 'teal', 'violet', 'rose', 'amber']);
+const themes = new Set(['light', 'dark', 'system']);
+const sidebarModes = new Set(['auto', 'expanded', 'compact']);
+const fontSizes = new Set(['small', 'medium', 'large']);
+const validPages = new Set<string>(pageIds);
+const booleanSettings = new Set([
+  'smart_glass',
+  'wallpaper_accent',
+  'lightweight',
+  'finance_private',
+  'startup_silent_to_tray',
+  'launch_at_startup',
+  'minimize_to_tray',
+  'close_to_tray',
+  'notify_system',
+  'auto_backup',
+]);
+const appearanceLimits: readonly [string, number][] = [
+  ['wallpaper_visibility', 100],
+  ['wallpaper_blur', 32],
+  ['glass_opacity', 100],
+  ['glass_blur', 32],
+];
+
 export function checkAppearance(changes: Record<string, unknown>) {
+  if (!changes || typeof changes !== 'object') throw new Error('设置参数无效');
   if (changes.wallpaper_crop != null && !isWallpaperCrop(changes.wallpaper_crop))
     throw new Error('壁纸裁切参数无效');
-  if (
-    changes.accent_color !== undefined &&
-    !['blue', 'green', 'teal', 'violet', 'rose', 'amber'].includes(String(changes.accent_color))
-  )
+  if (changes.accent_color !== undefined && (typeof changes.accent_color !== 'string' || !accentColors.has(changes.accent_color)))
     throw new Error('请选择有效的强调色');
   for (const [key, value] of Object.entries(changes)) {
-    if (
-      [
-        'smart_glass',
-        'wallpaper_accent',
-        'lightweight',
-        'finance_private',
-        'startup_silent_to_tray',
-        'launch_at_startup',
-        'minimize_to_tray',
-        'close_to_tray',
-        'notify_system',
-        'auto_backup',
-      ].includes(key) &&
-      typeof value !== 'boolean' &&
-      value !== 0 &&
-      value !== 1
-    )
+    if (booleanSettings.has(key) && typeof value !== 'boolean' && value !== 0 && value !== 1)
       throw new Error('开关选项无效');
   }
-  const limits = { wallpaper_visibility: 100, wallpaper_blur: 32, glass_opacity: 100, glass_blur: 32 };
-  for (const [key, max] of Object.entries(limits)) {
+  for (const [key, max] of appearanceLimits) {
     const n = changes[key];
     if (n !== undefined && (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > max))
       throw new Error('外观参数超出范围');
@@ -82,13 +87,13 @@ export function checkAppearance(changes: Record<string, unknown>) {
       ))
   )
     throw new Error('壁纸名称无效');
-  if (changes.theme !== undefined && !['light', 'dark', 'system'].includes(String(changes.theme)))
+  if (changes.theme !== undefined && (typeof changes.theme !== 'string' || !themes.has(changes.theme)))
     throw new Error('主题无效');
-  if (changes.sidebar_mode !== undefined && !['auto','expanded','compact'].includes(String(changes.sidebar_mode)))
+  if (changes.sidebar_mode !== undefined && (typeof changes.sidebar_mode !== 'string' || !sidebarModes.has(changes.sidebar_mode)))
     throw new Error('无效的导航栏布局');
-  if (changes.font_size !== undefined && !['small','medium','large'].includes(String(changes.font_size)))
+  if (changes.font_size !== undefined && (typeof changes.font_size !== 'string' || !fontSizes.has(changes.font_size)))
     throw new Error('界面字号无效');
-  if (changes.default_page !== undefined && !pageIds.some(page => page === changes.default_page))
+  if (changes.default_page !== undefined && (typeof changes.default_page !== 'string' || !validPages.has(changes.default_page)))
     throw new Error('默认页面无效');
   const days = changes.backup_retention_days;
   if (days !== undefined && (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 365))

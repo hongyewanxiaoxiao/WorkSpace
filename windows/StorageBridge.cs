@@ -115,7 +115,11 @@ namespace Workbench
                     FinishRestore(key == "commit");
                     return "";
                 case "readImport":
-                    return Convert.ToBase64String(File.ReadAllBytes(ConsumeSelection(ref import, key)));
+                    var importFile = new FileInfo(ConsumeSelection(ref import, key));
+                    if (!importFile.Exists) throw new FileNotFoundException("找不到选中的备份文件。", importFile.FullName);
+                    if (importFile.Length <= 0 || importFile.Length > BackupArchive.DbLimit)
+                        throw new IOException("备份文件超出格式容量或为空。");
+                    return Convert.ToBase64String(File.ReadAllBytes(importFile.FullName));
                 default:
                     throw new InvalidOperationException("此存储操作不可用。");
             }
@@ -274,16 +278,11 @@ namespace Workbench
                     stream.Write(bytes, 0, bytes.Length);
                     stream.Flush(true);
                 }
-                const int replaceExisting = 1;
-                const int writeThrough = 8;
-                if (!MoveFileEx(temporary, target, replaceExisting | writeThrough))
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                BackupArchive.ReplaceAtomic(temporary, target);
             }
             finally
             {
-                try { File.Delete(temporary); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                BackupArchive.DeleteQuietly(temporary);
             }
         }
 
@@ -299,8 +298,5 @@ namespace Workbench
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileIdentity identity);
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool MoveFileEx(string existingFile, string newFile, int flags);
     }
 }

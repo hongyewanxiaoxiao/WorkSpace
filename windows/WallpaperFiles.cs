@@ -86,6 +86,8 @@ namespace Workbench
         {
             string ext = Path.GetExtension(source).ToLowerInvariant();
             string name = (preview ? "draft-" : "wall-") + Guid.NewGuid().ToString("N") + ext;
+            if (!(preview ? DraftName.IsMatch(name) : ValidName(name)))
+                throw new InvalidDataException("文件内容与壁纸格式不符。");
             using (var input = File.OpenRead(source))
             {
                 CheckMedia(input, ext);
@@ -93,9 +95,26 @@ namespace Workbench
                 try
                 {
                     using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        input.CopyTo(output);
+                    {
+                        var buffer = new byte[65536];
+                        long total = 0;
+                        int count;
+                        while ((count = input.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            total += count;
+                            if (total > SizeLimit) throw new InvalidDataException("请选择 256 MB 以内的图片或视频。");
+                            output.Write(buffer, 0, count);
+                        }
+                        output.Flush(true);
+                    }
                 }
-                catch { if (File.Exists(target)) File.Delete(target); throw; }
+                catch
+                {
+                    try { if (File.Exists(target)) File.Delete(target); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    throw;
+                }
                 return name;
             }
         }

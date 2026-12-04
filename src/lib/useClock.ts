@@ -11,7 +11,7 @@ export function useClock(interval: number) {
       if (document.hidden || document.documentElement.dataset.hostHidden === 'true') return;
       const time = Date.now();
       setNow(time);
-      timer = window.setTimeout(tick, interval - time % interval);
+      timer = window.setTimeout(tick, interval - (time % interval) + 15);
     };
     tick();
     document.addEventListener('visibilitychange', tick);

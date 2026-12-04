@@ -18,10 +18,10 @@ function text(value: unknown, limit: number, needed = false): string {
 }
 function cents(value: number, minimum: number) {
   if (!Number.isSafeInteger(value) || value < minimum || value > maxCents) throw new Error('金额无效或超限');
-  return value;
+  return value === 0 ? 0 : value;
 }
 function validMonth(value: string) {
-  return /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value);
+  return typeof value === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value);
 }
 export function registerLedger(db: DatabaseManager, handle: Register) {
   const existing = (table: 'finance_accounts' | 'finance_transactions', id: string) => {
@@ -49,6 +49,8 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     if (!Number.isSafeInteger(row.total + extra)) throw new Error('账本金额合计超出精确计算范围');
   }
   handle('ledger:account', async (id: string | null, a: AccountInput) => {
+    if (!a || typeof a !== 'object') throw new Error('账户信息无效');
+    if (id !== null && (typeof id !== 'string' || !id)) throw new Error('记录已不存在，请刷新后重试');
     const previous = id === null ? null : existing('finance_accounts', id);
     if (
       !Object.prototype.hasOwnProperty.call(accountKinds, a.kind) ||
@@ -56,10 +58,10 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
       !accountColors.some((c) => c === a.color)
     )
       throw new Error('请选择有效的账户类型、图标和颜色');
-    if (!/^(?:\d{4})?$/.test(a.last_four) || ![0, 1].includes(a.included) || ![0, 1].includes(a.archived))
+    if (typeof a.last_four !== 'string' || !/^(?:\d{4})?$/.test(a.last_four) || ![0, 1].includes(a.included) || ![0, 1].includes(a.archived))
       throw new Error('账户标记或卡号后四位无效');
-    cents(a.opening_cents, -maxCents);
-    checkTotal(Math.abs(a.opening_cents) - Math.abs(previous?.opening_cents ?? 0));
+    const opening = cents(a.opening_cents, -maxCents);
+    checkTotal(Math.abs(opening) - Math.abs(previous?.opening_cents ?? 0));
     const key = id ?? crypto.randomUUID();
     db.run(
       `INSERT INTO finance_accounts(id,name,kind,icon,color,opening_cents,limit_cents,included,archived,last_four,note)
@@ -72,7 +74,7 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
         a.kind,
         a.icon,
         a.color,
-        a.opening_cents,
+        opening,
         cents(a.limit_cents, 0),
         a.included,
         a.archived,
@@ -83,6 +85,8 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     return { ...ok, id: key };
   });
   handle('ledger:entry', async (id: string | null, item: EntryInput) => {
+    if (!item || typeof item !== 'object') throw new Error('账单信息无效');
+    if (id !== null && (typeof id !== 'string' || !id)) throw new Error('记录已不存在，请刷新后重试');
     const prior = id === null ? null : existing('finance_transactions', id);
     if (!['income', 'expense', 'transfer'].includes(item.kind)) throw new Error('账单类型无效');
     const day = text(item.day, 10, true);

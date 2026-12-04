@@ -37,6 +37,10 @@ async function run() {
       await electronAPI.settings.update({ notify_lead_days: [3, 0] });
       await electronAPI.ai.create({name:'验收额度计算',model_name:'计数测试',provider_type:'custom',
         limit_5h:10,used_5h:8,reset_5h_at:new Date(Date.now()+3600000).toISOString(),limit_weekly:20,used_weekly:5});
+      await electronAPI.ledger.saveAccount(null, {
+        name: '验收储蓄卡', kind: 'debit', icon: 'bank', color: 'blue',
+        opening_cents: 100000, limit_cents: 0, included: 1, archived: 0, note: '', last_four: '',
+      });
       return { task, note };
     });
     // Reload as a normal restart would, so subscription state matches the committed fixtures.

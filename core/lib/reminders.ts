@@ -11,10 +11,10 @@ export async function deliverNewReminders(db: DatabaseManager,
     const [settings] = db.query("SELECT minimize_to_tray, notify_system, notify_lead_days FROM app_settings WHERE id='settings'");
     if (!settings?.minimize_to_tray || !settings.notify_system) return;
 
-    const defaults: number[] = JSON.parse(settings.notify_lead_days ?? '[]');
+    const defaults: number[] = settings.notify_lead_days ? JSON.parse(settings.notify_lead_days) : [7, 3, 1, 0];
     const candidates = [];
     for (const member of db.query('SELECT id,name,calendar_type,month,day,birth_year,is_leap_month,repeat_yearly,is_anniversary,created_at,updated_at,remind_days FROM family_members ORDER BY name')) {
-      const days: number[] = member.remind_days == null ? defaults : JSON.parse(member.remind_days);
+      const days: number[] = !member.remind_days ? defaults : JSON.parse(member.remind_days);
       if (!days.length) continue;
       const event = nextOccurrence(member, now);
       if (event.remaining < 0) continue;

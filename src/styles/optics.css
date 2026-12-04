@@ -10,6 +10,7 @@
   --panel-radius: 20px;
   --divider: rgb(64 91 104 / 0.22);
   --read-surface: color-mix(in srgb, var(--surface) 40%, #f1f6f7 60%);
+  --surface-shadow: inset 0 1px 0 var(--rim), 0 4px 20px -12px rgb(12 42 58 / 0.16);
   --lens-body: rgb(var(--glass-rgb) / calc(var(--glass-alpha) * 0.64));
   --lens-border: rgb(255 255 255 / 0.8);
   --lens-shadow:
@@ -21,6 +22,7 @@
 }
 :root[data-theme='dark'] .app-shell[data-accent] {
   --read-surface: color-mix(in srgb, var(--surface) 40%, #172630 60%);
+  --surface-shadow: inset 0 1px 0 var(--rim), 0 6px 24px -12px rgb(0 8 18 / 0.45);
   --lens-body: rgb(var(--glass-rgb) / calc(var(--glass-alpha) * 0.89));
   --lens-border: rgb(206 234 246 / 0.42);
   --lens-shadow:
@@ -59,6 +61,10 @@
   backdrop-filter: var(--lens-filter, blur(2px)) saturate(1.2);
 }
 .app-shell .app-header {
+  height: 54px;
+  flex-shrink: 0;
+  padding-inline: 19px;
+  border-radius: 20px;
   background-image: linear-gradient(
     115deg,
     rgb(var(--glass-rgb) / 0.59),
@@ -183,12 +189,6 @@
 .app-sidebar[data-compact='true'] .profile-shortcut {
   padding-inline: calc(var(--compact-brand-center) - 21px) 0;
 }
-.app-shell .app-header {
-  height: 54px;
-  flex-shrink: 0;
-  padding-inline: 19px;
-  border-radius: 20px;
-}
 .nav-button {
   font-size: var(--ui-size);
   min-height: 43px;
@@ -209,8 +209,12 @@
 .app-shell .legacy-page .bg-pane.rounded-xl {
   background: var(--read-surface);
   backdrop-filter: blur(min(var(--glass-blur), 4px));
-  box-shadow: inset 0 1px 0 var(--rim);
+  box-shadow: var(--surface-shadow);
   border-color: var(--border);
+}
+.app-shell :is(.surface, .legacy-page .bg-pane.rounded-xl) :is(.surface, .bg-pane.rounded-xl) {
+  backdrop-filter: none;
+  box-shadow: none;
 }
 .app-shell .dashboard-ledger {
   background: linear-gradient(125deg, rgb(var(--glass-rgb) / 0.88), rgb(var(--glass-rgb) / 0.56));
@@ -275,13 +279,6 @@
   background: var(--wash);
   font-size: var(--small-size);
 }
-.app-shell .appearance-popover {
-  width: min(420px, calc(100vw - 32px));
-  max-height: calc(100dvh - 93px);
-  overflow: auto;
-  padding: 20px;
-  border-radius: 23px;
-}
 .appearance-controls {
   gap: 14px;
 }
@@ -313,6 +310,10 @@
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--border);
   margin-bottom: 4px;
+  transition: outline-color 140ms var(--ease-out), filter 140ms var(--ease-out);
+}
+.wall-choice:hover i {
+  filter: brightness(1.04);
 }
 .wall-choice[aria-pressed='true'] i,
 .accent-choices button[aria-pressed='true'] {
@@ -322,17 +323,17 @@
 .wall-choice [data-wall='lake'] {
   background: center/cover url('../assets/moraine-thumb.webp');
 }
-[data-wall='aurora'] {
-  background: linear-gradient(130deg, #132b4e, #5fcdba, #8178b0) !important;
+.wall-choice [data-wall='aurora'] {
+  background: linear-gradient(130deg, #132b4e, #5fcdba, #8178b0);
 }
-[data-wall='dusk'] {
-  background: linear-gradient(150deg, #d1a7a0, #746085, #2b3856) !important;
+.wall-choice [data-wall='dusk'] {
+  background: linear-gradient(150deg, #d1a7a0, #746085, #2b3856);
 }
-[data-wall='paper'] {
-  background: #f2f4f3 !important;
+.wall-choice [data-wall='paper'] {
+  background: #f2f4f3;
 }
-[data-wall='night'] {
-  background: #142636 !important;
+.wall-choice [data-wall='night'] {
+  background: #142636;
 }
 .accent-choices {
   gap: 12px;
@@ -343,23 +344,27 @@
   width: 23px;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px #0003;
+  transition: filter 140ms var(--ease-out), outline-color 140ms var(--ease-out);
 }
-[data-color='blue'] {
+.accent-choices button:hover {
+  filter: brightness(1.08);
+}
+.accent-choices [data-color='blue'] {
   background: #337fbc;
 }
-[data-color='green'] {
+.accent-choices [data-color='green'] {
   background: #248464;
 }
-[data-color='teal'] {
+.accent-choices [data-color='teal'] {
   background: #237d85;
 }
-[data-color='violet'] {
+.accent-choices [data-color='violet'] {
   background: #8062bb;
 }
-[data-color='rose'] {
+.accent-choices [data-color='rose'] {
   background: #b44c74;
 }
-[data-color='amber'] {
+.accent-choices [data-color='amber'] {
   background: #a96823;
 }
 .slider-control {
@@ -767,6 +772,15 @@
     transition: none;
   }
 }
+:root[data-reduced='true'] :is(
+  .picker-popup,
+  .picker-chevron,
+  .checkmark path,
+  .slider-control :is(.slider-travel, .slider-fill, .slider-thumb),
+  .app-shell input[role='switch']::after
+) {
+  transition: none;
+}
 :root[data-reduced='true'] .slider-control .slider-thumb,
 :root[data-reduced='true'] .app-shell input[role='switch']::after {
   scale: 1;
@@ -824,8 +838,8 @@
   border-radius: inherit;
   pointer-events: none;
   transform: scale(var(--press-depth));
-  background: linear-gradient(125deg, var(--rim), transparent 65%);
-  box-shadow: inset 0 0 0 1px var(--rim);
+  background: linear-gradient(135deg, var(--rim) 0%, transparent 62%);
+  box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px color-mix(in srgb, var(--rim) 68%, transparent);
   opacity: calc((1 - var(--press-depth)) * 10);
 }
 
@@ -852,6 +866,9 @@
 
 .app-shell .appearance-popover {
   position: relative;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 93px);
+  border-radius: 23px;
   background: transparent;
   backdrop-filter: none;
   padding: 0;

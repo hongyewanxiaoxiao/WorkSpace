@@ -2,7 +2,7 @@ import { DatabaseManager } from './db/database';
 import { formatDateYMD } from './lib/lunar';
 
 import { registerLedger } from './ledger';
-import { displayAIProviderName } from './ai-providers';
+import { displayAIProviderName, getNextWeeklyReset } from './ai-providers';
 import { checkRecordList, encodeRecordList } from './recordLists';
 import { appearanceDefaults, checkAppearance, mediaName, readWallpaperCrop, wallpaperDraftName, isWallpaperCrop, type WallpaperCrop } from './appearance';
 
@@ -20,14 +20,7 @@ export interface DesktopActions {
 }
 
 type Handler = (...args: any[]) => Promise<unknown>;
-export type DesktopChange = 'settings' | 'maintenance';
-
-function getNextWeeklyReset(dayOfWeek: number, now: Date): string {
-  const resetDay = Number.isInteger(dayOfWeek) && dayOfWeek >= 1 && dayOfWeek <= 7 ? dayOfWeek : 1;
-  const currentDay = now.getDay() || 7;
-  const days = ((resetDay - currentDay + 6) % 7) + 1;
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + days).toISOString();
-}
+export type DesktopChange = 'settings' | 'maintenance' | 'theme';
 
 interface Quota {
   used_5h: number;
@@ -41,9 +34,32 @@ function searchTerm(query: string): string {
   return '%' + query.trim().replace(/[!_%]/g, '!$&') + '%';
 }
 
-function taskTitle(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim()) throw new Error('请输入任务标题');
+function requireObject(value: unknown): Record<string, any> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('操作参数无效');
+  return value as Record<string, any>;
+}
+
+function requireText(value: unknown, message: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(message);
   return value.trim();
+}
+
+function flagValue(value: unknown, fallback: 0 | 1 = 0): 0 | 1 {
+  if (value === undefined) return fallback;
+  return value ? 1 : 0;
+}
+
+function normalizeFlags(values: Record<string, unknown>, keys: readonly string[]) {
+  for (const key of keys) {
+    if (typeof values[key] === 'boolean') values[key] = Number(values[key]);
+  }
+}
+
+function checkBirthYear(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 9999)
+    throw new Error('请选择有效的年份');
+  return value;
 }
 
 function taskChoice(field: 'status' | 'priority', value: unknown): string {
@@ -114,7 +130,8 @@ export function registerHandlers(
   }
 
   // Deleting an archived record moves it to the same trash view as an active record.
-  function listFilter(filters: Record<string, unknown>, exact: string[], search: string[]) {
+  function listFilter(rawFilters: unknown, exact: string[], search: string[]) {
+    const filters = (rawFilters && typeof rawFilters === 'object' ? rawFilters : {}) as Record<string, unknown>;
     const clauses = [], params: unknown[] = [];
     for (const key of ['is_deleted', 'is_archived', ...exact]) {
       const value = filters[key];
@@ -142,7 +159,8 @@ export function registerHandlers(
       .map(r => ({...r, tags: JSON.parse(r.tags || '[]'), subtasks: JSON.parse(r.subtasks || '[]')}));
   });
 
-  handle('task:create', async (task: any) => {
+  handle('task:create', async (rawTask: any) => {
+    const task = requireObject(rawTask);
     const now = new Date().toISOString();
     const id = task.id || "task_" + crypto.randomUUID();
     const success = db.run(
@@ -153,7 +171,7 @@ export function registerHandlers(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         id,
-        taskTitle(task.title),
+        requireText(task.title, '请输入任务标题'),
         task.description || '',
         task.category || '工作',
         task.project || null,
@@ -162,7 +180,7 @@ export function registerHandlers(
         task.plan_date || null,
         task.due_date || null,
         task.status === 'completed' ? task.completed_at || now : null,
-        task.is_archived || 0,
+        flagValue(task.is_archived, 0),
         0,
         encodeRecordList('tags', task.tags),
         encodeRecordList('subtasks', task.subtasks),
@@ -174,10 +192,11 @@ export function registerHandlers(
     return { success, id };
   });
 
-  handle('task:update', async (id: string, updates: any) => {
+  handle('task:update', async (id: string, rawUpdates: any) => {
+    const updates = requireObject(rawUpdates);
     const now = new Date().toISOString();
-    const values = { ...updates };
-    if (updates.title !== undefined) values.title = taskTitle(updates.title);
+    const values: Record<string, unknown> = { ...updates };
+    if (updates.title !== undefined) values.title = requireText(updates.title, '请输入任务标题');
     for (const field of ['status','priority'] as const)
       if (updates[field] !== undefined) values[field] = taskChoice(field, updates[field]);
     if (updates.status !== undefined && updates.completed_at === undefined) {
@@ -186,6 +205,7 @@ export function registerHandlers(
     }
     if (updates.tags !== undefined) values.tags = encodeRecordList('tags', updates.tags);
     if (updates.subtasks !== undefined) values.subtasks = encodeRecordList('subtasks', updates.subtasks);
+    normalizeFlags(values, ['is_archived', 'is_deleted']);
     return updateRecord('tasks', id, values, ['title','description','category','project','priority','status',
       'plan_date','due_date','completed_at','is_archived','is_deleted','tags','subtasks','source_note_id'], now);
   });
@@ -230,7 +250,10 @@ export function registerHandlers(
       .map(r => ({...r, tags: JSON.parse(r.tags || '[]')}));
   });
 
-  handle('note:save', async (note: any) => {
+  handle('note:save', async (rawNote: any) => {
+    const note = requireObject(rawNote);
+    if (note.note_type !== undefined && note.note_type !== 'text' && note.note_type !== 'checklist')
+      throw new Error('笔记类型无效');
     const now = new Date().toISOString();
     if (!note.id) {
       // Create new
@@ -246,8 +269,8 @@ export function registerHandlers(
           note.content || '',
           note.category || '收件箱',
           encodeRecordList('tags', note.tags),
-          note.is_pinned || 0,
-          note.is_archived || 0,
+          flagValue(note.is_pinned, 0),
+          flagValue(note.is_archived, 0),
           0,
           note.note_type || 'text',
           now,
@@ -256,8 +279,9 @@ export function registerHandlers(
       );
       return { success, id };
     } else {
-      const values = { ...note };
+      const values: Record<string, unknown> = { ...note };
       if (note.tags !== undefined) values.tags = encodeRecordList('tags', note.tags);
+      normalizeFlags(values, ['is_pinned', 'is_archived', 'is_deleted']);
       return { ...updateRecord('notes', note.id, values,
         ['title','content','category','tags','is_pinned','is_archived','is_deleted','note_type'], now), id: note.id };
     }
@@ -279,13 +303,18 @@ export function registerHandlers(
     const rows = db.query('SELECT * FROM family_members ORDER BY month ASC, day ASC;');
     return rows.map((r) => ({
       ...r,
-      remind_days: r.remind_days == null ? null : JSON.parse(r.remind_days),
+      remind_days: !r.remind_days ? null : JSON.parse(r.remind_days),
     }));
   });
 
-  handle('family:create', async (item: any) => {
+  handle('family:create', async (rawItem: any) => {
+    const item = requireObject(rawItem);
     const now = new Date().toISOString();
-    checkFamilyDate(item);
+    const name = requireText(item.name, '请输入姓名或纪念日名称');
+    const relationship = typeof item.relationship === 'string' && item.relationship.trim() ? item.relationship.trim() : '家人';
+    const calendarType = item.calendar_type || 'solar';
+    checkFamilyDate({ month: item.month, day: item.day, calendar_type: calendarType });
+    const birthYear = checkBirthYear(item.birth_year);
     const id = item.id || "family_" + crypto.randomUUID();
     const success = db.run(
       `INSERT INTO family_members (
@@ -295,15 +324,15 @@ export function registerHandlers(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         id,
-        item.name,
-        item.relationship,
-        item.is_anniversary || 0,
-        item.calendar_type || 'solar',
+        name,
+        relationship,
+        flagValue(item.is_anniversary, 0),
+        calendarType,
         item.month,
         item.day,
-        item.birth_year || null,
-        item.is_leap_month || 0,
-        item.repeat_yearly !== undefined ? item.repeat_yearly : 1,
+        birthYear,
+        calendarType === 'lunar' ? flagValue(item.is_leap_month, 0) : 0,
+        flagValue(item.repeat_yearly, 1),
         item.remind_days == null ? null : encodeLeadDays(item.remind_days),
         item.notes || '',
         now,
@@ -314,18 +343,28 @@ export function registerHandlers(
     return { success, id };
   });
 
-  handle('family:update', async (id: string, updates: any) => {
-    const values = { ...updates };
+  handle('family:update', async (id: string, rawUpdates: any) => {
+    const updates = requireObject(rawUpdates);
+    const values: Record<string, unknown> = { ...updates };
+    if (updates.name !== undefined) values.name = requireText(updates.name, '请输入姓名或纪念日名称');
+    if (updates.relationship !== undefined) {
+      values.relationship = typeof updates.relationship === 'string' && updates.relationship.trim()
+        ? updates.relationship.trim() : '家人';
+    }
+    if (updates.birth_year !== undefined) values.birth_year = checkBirthYear(updates.birth_year);
     if (updates.month !== undefined || updates.day !== undefined || updates.calendar_type !== undefined) {
       const [stored] = db.query('SELECT month,day,calendar_type FROM family_members WHERE id=?', [id]);
       if (!stored) throw new Error('记录已不存在，请刷新后重试');
       checkFamilyDate({...stored, ...updates});
+      if ((updates.calendar_type ?? stored.calendar_type) === 'solar' && updates.is_leap_month === undefined)
+        values.is_leap_month = 0;
     }
     if (updates.remind_days !== undefined)
       values.remind_days = updates.remind_days === null ? null : encodeLeadDays(updates.remind_days);
+    normalizeFlags(values, ['is_anniversary', 'is_leap_month', 'repeat_yearly']);
     const result = updateRecord('family_members', id, values, ['name','relationship','is_anniversary','calendar_type','month','day',
       'birth_year','is_leap_month','repeat_yearly','remind_days','notes'], new Date().toISOString());
-    if (['calendar_type','month','day','birth_year','is_leap_month','repeat_yearly','remind_days'].some(key => key in updates))
+    if (['calendar_type','month','day','birth_year','is_leap_month','repeat_yearly','remind_days'].some(key => updates[key] !== undefined))
       setTimeout(onDesktopChange, 0, 'maintenance');
     return result;
   });
@@ -360,8 +399,10 @@ export function registerHandlers(
     return providers;
   });
 
-  handle('ai:create', async (item: any) => {
+  handle('ai:create', async (rawItem: any) => {
+    const item = requireObject(rawItem);
     const now = new Date().toISOString();
+    const name = requireText(item.name, '请输入 AI 服务商名称');
     checkQuotaInput(item);
     const id = item.id || "ai_" + crypto.randomUUID();
     const nextWeekly = getNextWeeklyReset(item.reset_weekly_day || 1, new Date(now));
@@ -375,7 +416,7 @@ export function registerHandlers(
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
       [
         id,
-        item.name,
+        name,
         item.provider_type || 'custom',
         item.icon || '🤖',
         item.color || 'blue',
@@ -390,7 +431,7 @@ export function registerHandlers(
         item.reset_weekly_day || 1,
         item.reset_weekly_at || nextWeekly,
         item.notes || '',
-        item.is_pinned || 0,
+        flagValue(item.is_pinned, 0),
         item.sort_order || 0,
         now,
         now,
@@ -400,17 +441,23 @@ export function registerHandlers(
     return { success, id };
   });
 
-  handle('ai:update', async (id: string, updates: any) => {
+  handle('ai:update', async (id: string, rawUpdates: any) => {
+    const updates = requireObject(rawUpdates);
     checkQuotaInput(updates);
+    if (updates.name !== undefined) updates.name = requireText(updates.name, '请输入 AI 服务商名称');
     const now = new Date().toISOString();
     const [provider] = db.query('SELECT * FROM ai_providers WHERE id = ?;', [id]);
     if (!provider) return { success: false, message: '服务商不存在' };
     const quota = currentQuota(provider, new Date(now));
     const newDay = updates.reset_weekly_day ?? provider.reset_weekly_day;
-    const valuesToSave = { ...quota, ...updates };
+    const valuesToSave: Record<string, unknown> = { ...quota };
+    for (const [key, value] of Object.entries(updates)) {
+      if (value !== undefined) valuesToSave[key] = value;
+    }
     if (newDay !== provider.reset_weekly_day) {
       valuesToSave.reset_weekly_at = getNextWeeklyReset(newDay, new Date(now));
     }
+    normalizeFlags(valuesToSave, ['is_pinned']);
     return updateRecord('ai_providers', id, valuesToSave, ['name','provider_type','icon','color','website_url','model_name',
       'window_5h_hours','limit_5h','used_5h','reset_5h_at','limit_weekly','used_weekly','reset_weekly_day',
       'reset_weekly_at','notes','is_pinned','sort_order'], now);
@@ -460,7 +507,7 @@ export function registerHandlers(
   handle('ai:start5hCountdown', async (id: string, customHours?: number, setFull: boolean = false) => {
     const now = new Date();
     const rows = db.query<any>('SELECT * FROM ai_providers WHERE id = ?;', [id]);
-    if (rows.length === 0) return { success: false };
+    if (rows.length === 0) return { success: false, message: '服务商不存在' };
 
     const p = rows[0];
     const windowHours = customHours !== undefined ? customHours : (p.window_5h_hours || 5);
@@ -502,8 +549,9 @@ export function registerHandlers(
     };
   });
 
-  handle('profile:update', async (profile: any) => {
-    const values = {...profile};
+  handle('profile:update', async (rawProfile: any) => {
+    const profile = requireObject(rawProfile);
+    const values: Record<string, unknown> = { ...profile };
     if (profile.avatar !== undefined) values.avatar = profile.avatar || '👨‍💻';
     if (profile.nickname !== undefined) values.nickname = profile.nickname || '工作台主人';
     if (profile.links !== undefined) values.links = encodeRecordList('links', profile.links);
@@ -567,7 +615,10 @@ export function registerHandlers(
       } else {
         checkAppearance({ wallpaper: name });
         try { await applyWallpaper(name, null); }
-        catch (error) { await desktop.discardWallpaper(name); throw error; }
+        catch (error) {
+          await discardDraft(name);
+          throw error;
+        }
       }
       return name;
     });
@@ -579,17 +630,21 @@ export function registerHandlers(
       if (!isWallpaperCrop(crop)) throw new Error('壁纸裁切参数无效');
       const name = await desktop.copyWallpaperDraft(draft);
       try { await applyWallpaper(name, crop); }
-      catch (error) { await desktop.discardWallpaper(name); throw error; }
+      catch (error) {
+        await discardDraft(name);
+        throw error;
+      }
     }
     wallpaperDraft = null;
     await discardDraft(draft);
     return { success: true };
   }));
 
-  handle('settings:update', async settings => inSettingsOrder(async () => {
+  handle('settings:update', async rawSettings => inSettingsOrder(async () => {
+    const settings = requireObject(rawSettings);
     checkAppearance(settings);
     const [previous] = db.query("SELECT * FROM app_settings WHERE id='settings'");
-    const values = {...settings};
+    const values: Record<string, unknown> = {...settings};
     if (settings.wallpaper_crop != null && !mediaName.test(settings.wallpaper ?? previous.wallpaper))
       throw new Error('请先选择本地壁纸');
     if (settings.wallpaper_crop !== undefined || (settings.wallpaper !== undefined && settings.wallpaper !== previous.wallpaper))
@@ -598,14 +653,17 @@ export function registerHandlers(
     const fields = ['theme','font_size','accent_color','default_page','sidebar_mode','notify_lead_days','backup_retention_days',
       'minimize_to_tray','close_to_tray','launch_at_startup','startup_silent_to_tray','notify_system','auto_backup','finance_private',
       ...Object.keys(appearanceDefaults)];
-    for (const key of fields) if (typeof values[key] === 'boolean') values[key] = Number(values[key]);
+    normalizeFlags(values, fields);
     const changes = fields.filter(key => values[key] !== undefined && values[key] !== previous[key]);
     if (!changes.length) return {success:true};
     const syncStartup = changes.includes('launch_at_startup');
     if (syncStartup) await desktop.configureStartup(Boolean(settings.launch_at_startup));
     try { updateRecord('app_settings', 'settings', values, changes, new Date().toISOString()); }
     catch (error) {
-      if (syncStartup) await desktop.configureStartup(Boolean(previous.launch_at_startup));
+      if (syncStartup) {
+        try { await desktop.configureStartup(Boolean(previous.launch_at_startup)); }
+        catch (rollbackError) { console.error('回滚开机启动项失败', rollbackError); }
+      }
       throw error;
     }
     if (settings.wallpaper !== undefined) await discardReplacedWallpaper(previous.wallpaper, settings.wallpaper);
@@ -613,30 +671,27 @@ export function registerHandlers(
       setTimeout(onDesktopChange, 0, 'settings');
     else if (['notify_system','notify_lead_days','auto_backup','backup_retention_days'].some(k => changes.includes(k)))
       setTimeout(onDesktopChange, 0, 'maintenance');
+    if (changes.includes('theme')) setTimeout(onDesktopChange, 0, 'theme');
     return { success: true };
   }));
 
-  handle('settings:clearDemoData', async () => {
-    return db.clearDemoData();
-  });
+  handle('settings:clearDemoData', async () => inSettingsOrder(() => db.clearDemoData()));
 
-  handle('settings:resetAll', async () => {
-    return db.resetAllData();
-  });
+  handle('settings:resetAll', async () => inSettingsOrder(() => db.resetAllData()));
 
   // ================= GLOBAL SEARCH =================
   handle('search:global', async (query: string) => {
-    if (!query || query.trim() === '') return [];
+    if (typeof query !== 'string' || query.trim() === '') return [];
     const term = searchTerm(query);
     const results: any[] = [];
 
     // Search tasks
     const tasks = db.query(
-      `SELECT id, title, description, category, tags, plan_date, status, is_archived
+      `SELECT id, title, description, category, project, tags, plan_date, status, is_archived
        FROM tasks
-       WHERE is_deleted = 0 AND (title LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
+       WHERE is_deleted = 0 AND (title LIKE ? ESCAPE '!' OR description LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!' OR project LIKE ? ESCAPE '!')
        LIMIT 15;`,
-      [term, term, term]
+      [term, term, term, term]
     );
     for (const t of tasks) {
       results.push({
@@ -652,7 +707,7 @@ export function registerHandlers(
 
     // Search notes
     const notes = db.query(
-      `SELECT id, title, content, category, updated_at
+      `SELECT id, title, content, category, updated_at, is_archived
        FROM notes
        WHERE is_deleted = 0 AND (title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!')
        LIMIT 15;`,
@@ -663,7 +718,7 @@ export function registerHandlers(
         id: n.id,
         type: 'note',
         title: n.title || '无标题备忘',
-        subtitle: `随手记 · ${n.category}`,
+        subtitle: `随手记 · ${n.category}${n.is_archived ? ' · 已归档' : ''}`,
         content: n.content,
         date: n.updated_at ? n.updated_at.slice(0, 10) : undefined,
         targetPage: 'notes',
@@ -726,7 +781,7 @@ export function registerHandlers(
     const today = formatDateYMD(new Date());
     const choice = await desktop.chooseExport(`workbench_backup_${today}.${format==='full'?'workbench.zip':'db'}`);
     if (!choice) return { success: false, canceled: true, message: '操作已取消' };
-    return { ...db.exportBackup(choice.token,format==='full'), filePath: choice.path };
+    return inSettingsOrder(() => ({ ...db.exportBackup(choice.token, format === 'full'), filePath: choice.path }));
   });
 
   handle('backup:importDialog', async () => {

@@ -294,6 +294,14 @@ async function run() {
     console.log('✓ 八页双主题、系统切换、外观实时预览与实际帧间隔', JSON.stringify(timing));
     await app.click('.dashboard-ledger button', '记一笔');
     await app.wait(() => !!document.querySelector('.ledger-dialog[role=dialog]'));
+    if (await app.run(() => !!document.querySelector('[role=dialog] input[name=accountName]'))) {
+      await setValue(app, '[role=dialog] input[name=accountName]', '验收初始账户');
+      await setValue(app, '[role=dialog] input[name=opening]', '500');
+      await app.click('[role=dialog] button[type=submit]');
+      await app.wait(async () => (await electronAPI.ledger.get()).accounts.some(a => a.name === '验收初始账户'));
+      await app.click('.ledger-page .page-heading .primary', '记一笔');
+      await app.wait(() => !!document.querySelector('[role=dialog] input[name=amount]'));
+    }
     await setValue(app, '[role=dialog] input[name=amount]', '12.34');
     await setValue(app, '[role=dialog] input[name=merchant]', '验收山茶');
     await app.click('[role=dialog] button[type=submit]');

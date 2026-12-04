@@ -55,7 +55,8 @@ export const maxCents = 99_999_999_999;
 export function parseCents(text: string): number {
   const match = /^(-?)(\d{1,9})(?:\.(\d{1,2}))?$/.exec(text.trim());
   if (!match) throw new Error('请输入金额，最多九位整数和两位小数');
-  return (match[1] ? -1 : 1) * (Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0')));
+  const cents = (match[1] ? -1 : 1) * (Number(match[2]) * 100 + Number((match[3] ?? '').padEnd(2, '0')));
+  return cents === 0 ? 0 : cents;
 }
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 export function money(cents: number, hidden: boolean) {

@@ -2,7 +2,7 @@ import { useClock } from '../lib/useClock';
 import {quotaSummary} from '../lib/quota';
 import { Picker } from '../components/common/Picker';
 import { Checkbox } from '../components/common/Checkbox';
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { AIProvider, AIProviderType } from '../types';
 import { aiProviderNames } from '../../core/ai-providers';
@@ -12,23 +12,18 @@ import geminiLogo from '../assets/providers/gemini.png';
 import claudeLogo from '../assets/providers/claude.png';
 import {
   Bot,
-  Sparkles,
-  ExternalLink,
   Clock,
   RotateCcw,
   Plus,
   Edit2,
   Trash2,
   Pin,
-  CheckCircle2,
-  AlertTriangle,
   Calendar,
   Zap,
-  Sliders,
   X,
   Play,
   ArrowUpRight,
-  TrendingUp,
+  Search,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 import { Dialog } from '../components/common/Dialog';
@@ -99,57 +94,6 @@ const PRESET_TEMPLATES = [
   },
 ] as const;
 
-const COLOR_MAP: Record<string, { bg: string; border: string; text: string; ring: string; badge: string; bar: string }> = {
-  emerald: {
-    bg: 'bg-success-soft',
-    border: 'border-success-line',
-    text: 'text-success-ink',
-    ring: 'focus:ring-success-line',
-    badge: 'bg-success-soft text-success-ink border-success-line',
-    bar: 'bg-success-solid',
-  },
-  blue: {
-    bg: 'bg-action-soft',
-    border: 'border-action-line',
-    text: 'text-action-ink',
-    ring: 'focus:ring-action-line',
-    badge: 'bg-action-soft text-action-ink border-action-line',
-    bar: 'bg-action-solid',
-  },
-  indigo: {
-    bg: 'bg-violet-soft',
-    border: 'border-violet-line',
-    text: 'text-violet-ink',
-    ring: 'focus:ring-violet-line',
-    badge: 'bg-violet-soft text-violet-ink border-violet-line',
-    bar: 'bg-violet-solid',
-  },
-  amber: {
-    bg: 'bg-warning-soft',
-    border: 'border-warning-line',
-    text: 'text-warning-ink',
-    ring: 'focus:ring-warning-line',
-    badge: 'bg-warning-soft text-warning-ink border-warning-line',
-    bar: 'bg-warning-solid',
-  },
-  purple: {
-    bg: 'bg-violet-soft',
-    border: 'border-violet-line',
-    text: 'text-violet-ink',
-    ring: 'focus:ring-violet-line',
-    badge: 'bg-violet-soft text-violet-ink border-violet-line',
-    bar: 'bg-violet-solid',
-  },
-  rose: {
-    bg: 'bg-danger-soft',
-    border: 'border-danger-line',
-    text: 'text-danger-ink',
-    ring: 'focus:ring-danger-line',
-    badge: 'bg-danger-soft text-danger-ink border-danger-line',
-    bar: 'bg-danger-solid',
-  },
-};
-
 const CountdownTime = createContext(0);
 function CountdownClock({ interval, children }: { interval: number; children: React.ReactNode }) {
   const now = useClock(interval);
@@ -164,6 +108,7 @@ function Countdown({ until, weekly = false }: { until: string; weekly?: boolean 
 }
 
 const hasExhaustedQuota = (item: AIProvider) => item.used_5h >= item.limit_5h || item.used_weekly >= item.limit_weekly;
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 export const AIConsolePage: React.FC = () => {
   const { aiProviders, refreshAIProviders, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
 
@@ -174,6 +119,8 @@ export const AIConsolePage: React.FC = () => {
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const actingRef = useRef(false);
   const [editingItem, setEditingItem] = useState<AIProvider | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -303,13 +250,13 @@ export const AIConsolePage: React.FC = () => {
   // Save Item
   const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (savingRef.current) return;
     if (!formName.trim()) {
       showToast('请输入 AI 服务商名称', 'info');
       return;
     }
 
-    const payload: any = {
+    const payload: Record<string, unknown> = {
       name: formName.trim(),
       provider_type: formProviderType,
       icon: formIcon.trim() || '🤖',
@@ -332,6 +279,7 @@ export const AIConsolePage: React.FC = () => {
     if (editingItem?.used_5h === payload.used_5h) delete payload.used_5h;
     if (editingItem?.used_weekly === payload.used_weekly) delete payload.used_weekly;
 
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editingItem) {
@@ -343,10 +291,23 @@ export const AIConsolePage: React.FC = () => {
       }
       setModalOpen(false);
       await refreshAIProviders();
-    } catch (err: any) {
-      showToast(`保存失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`保存失败: ${errorText(error)}`, 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
+    }
+  };
+
+  const runAction = async (work: () => Promise<void>, failPrefix: string) => {
+    if (actingRef.current) return;
+    actingRef.current = true;
+    try {
+      await work();
+    } catch (error) {
+      showToast(`${failPrefix}: ${errorText(error)}`, 'error');
+    } finally {
+      actingRef.current = false;
     }
   };
 
@@ -357,65 +318,45 @@ export const AIConsolePage: React.FC = () => {
       await refreshAIProviders();
       showToast('已删除 AI 服务商配置');
       setConfirmDeleteId(null);
-    } catch (err: any) {
-      showToast(`删除失败: ${err.message}`, 'error');
+    } catch (error) {
+      showToast(`删除失败: ${errorText(error)}`, 'error');
     }
   };
 
   // Pin Toggle
-  const handleTogglePin = async (item: AIProvider) => {
-    try {
-      await window.electronAPI.ai.update(item.id, { is_pinned: item.is_pinned ? 0 : 1 });
-      await refreshAIProviders();
-      showToast(item.is_pinned ? '已取消置顶' : '已置顶');
-    } catch (err: any) {
-      showToast(`操作失败: ${err.message}`, 'error');
-    }
-  };
+  const handleTogglePin = (item: AIProvider) => runAction(async () => {
+    await window.electronAPI.ai.update(item.id, { is_pinned: item.is_pinned ? 0 : 1 });
+    await refreshAIProviders();
+    showToast(item.is_pinned ? '已取消置顶' : '已置顶');
+  }, '操作失败');
 
   // Record usage (+1 or +N)
-  const handleRecordUsage = async (id: string, count: number = 1) => {
-    try {
-      await window.electronAPI.ai.recordUsage(id, count, true);
-      await refreshAIProviders();
-      showToast(`已记录使用 +${count} 次`);
-    } catch (err: any) {
-      showToast(`记录失败: ${err.message}`, 'error');
-    }
-  };
+  const handleRecordUsage = (id: string, count: number = 1) => runAction(async () => {
+    await window.electronAPI.ai.recordUsage(id, count, true);
+    await refreshAIProviders();
+    showToast(`已记录使用 +${count} 次`);
+  }, '记录失败');
 
   // Reset 5h quota
-  const handleReset5h = async (id: string) => {
-    try {
-      await window.electronAPI.ai.reset5h(id);
-      await refreshAIProviders();
-      showToast('5小时额度与倒计时已重置');
-    } catch (err: any) {
-      showToast(`重置失败: ${err.message}`, 'error');
-    }
-  };
+  const handleReset5h = (id: string) => runAction(async () => {
+    await window.electronAPI.ai.reset5h(id);
+    await refreshAIProviders();
+    showToast('5小时额度与倒计时已重置');
+  }, '重置失败');
 
   // Trigger 5h cooldown countdown (mark full or start now)
-  const handleStart5hCountdown = async (id: string, customHours?: number, setFull: boolean = false) => {
-    try {
-      await window.electronAPI.ai.start5hCountdown(id, customHours, setFull);
-      await refreshAIProviders();
-      showToast(setFull ? '已标记满额并启动倒计时' : '倒计时已启动');
-    } catch (err: any) {
-      showToast(`启动倒计时失败: ${err.message}`, 'error');
-    }
-  };
+  const handleStart5hCountdown = (id: string, customHours?: number, setFull: boolean = false) => runAction(async () => {
+    await window.electronAPI.ai.start5hCountdown(id, customHours, setFull);
+    await refreshAIProviders();
+    showToast(setFull ? '已标记满额并启动倒计时' : '倒计时已启动');
+  }, '启动倒计时失败');
 
   // Reset weekly quota
-  const handleResetWeekly = async (id: string) => {
-    try {
-      await window.electronAPI.ai.resetWeekly(id);
-      await refreshAIProviders();
-      showToast('本周额度已重置清零');
-    } catch (err: any) {
-      showToast(`重置周额度失败: ${err.message}`, 'error');
-    }
-  };
+  const handleResetWeekly = (id: string) => runAction(async () => {
+    await window.electronAPI.ai.resetWeekly(id);
+    await refreshAIProviders();
+    showToast('本周额度已重置清零');
+  }, '重置周额度失败');
 
   // Open official website
   const handleOpenWebsite = async (url: string) => {
@@ -427,7 +368,14 @@ export const AIConsolePage: React.FC = () => {
     }
   };
 
-  const activeCount = aiProviders.filter(p => p.reset_5h_at).length;
+  const { activeCount, exhaustedCount } = useMemo(() => {
+    let active = 0, exhausted = 0;
+    for (const p of aiProviders) {
+      if (p.reset_5h_at) active++;
+      if (hasExhaustedQuota(p)) exhausted++;
+    }
+    return { activeCount: active, exhaustedCount: exhausted };
+  }, [aiProviders]);
   const interval = filteredList.some(p => p.reset_5h_at) ? 1000 : filteredList.some(p => p.reset_weekly_at) ? 60_000 : 0;
   return (
     <CountdownClock interval={interval}>
@@ -449,9 +397,10 @@ export const AIConsolePage: React.FC = () => {
         <div className="flex items-center gap-2 flex-wrap">
           {PRESET_TEMPLATES.map((tpl) => (
             <button
+              type="button"
               key={tpl.type}
               onClick={() => handleOpenCreate(tpl)}
-              className="px-3 py-1.5 bg-pane hover:bg-wash active:bg-raised border border-stroke rounded-lg text-ink font-medium transition-colors flex items-center gap-1.5 shadow-2xs hover:border-stroke"
+              className="px-3 py-1.5 bg-pane hover:bg-wash active:bg-raised border border-stroke hover:border-action-line rounded-lg text-ink font-medium transition-colors flex items-center gap-1.5 shadow-2xs"
             >
               <ProviderMark type={tpl.type} compact />
               <span>{tpl.name.split(' ')[0]}</span>
@@ -476,13 +425,14 @@ export const AIConsolePage: React.FC = () => {
             {
               id: 'exhausted',
               label: '⚠️ 额度已用尽',
-              count: aiProviders.filter(hasExhaustedQuota).length,
+              count: exhaustedCount,
             },
           ].map((tab) => (
             <button
+              type="button"
               key={tab.id}
               aria-pressed={activeTab === tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => setActiveTab(tab.id as typeof activeTab)}
               className={`px-3 py-1.5 rounded-lg font-medium transition-colors flex items-center gap-1.5 ${
                 activeTab === tab.id
                   ? 'bg-violet-soft text-violet-ink font-semibold'
@@ -491,7 +441,7 @@ export const AIConsolePage: React.FC = () => {
             >
               <span>{tab.label}</span>
               <span
-                className={`text-xs px-1.5 py-0.2 rounded-full font-bold ${
+                className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${
                   tab.highlight && tab.count > 0
                     ? 'bg-violet-soft text-violet-ink'
                     : activeTab === tab.id
@@ -507,13 +457,24 @@ export const AIConsolePage: React.FC = () => {
 
         {/* Search */}
         <div className="relative w-full sm:w-64">
+          <Search className="w-3.5 h-3.5 text-secondary absolute left-3 top-2.5 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="搜索服务商、模型或备注..."
-            className="w-full bg-wash border border-stroke rounded-lg px-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-violet-line"
+            className="w-full bg-wash border border-stroke rounded-lg pl-8 pr-7 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-violet-line"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="清除服务商搜索"
+              className="absolute right-2 top-2 text-secondary hover:text-ink transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -531,7 +492,6 @@ export const AIConsolePage: React.FC = () => {
           </div>
         ) : (
           filteredList.map((item) => {
-            const colorTheme = COLOR_MAP[item.color] || COLOR_MAP.blue;
             const countdown5h = item.reset_5h_at;
 
             const isExhausted5h = item.used_5h >= item.limit_5h;
@@ -550,7 +510,7 @@ export const AIConsolePage: React.FC = () => {
                     ? 'border-danger-line ring-1 ring-danger-line bg-danger-soft'
                     : countdown5h
                     ? 'border-violet-line ring-1 ring-violet-line'
-                    : 'border-stroke hover:border-stroke'
+                    : 'border-stroke hover:border-action-line'
                 }`}
               >
                 <div>
@@ -562,15 +522,15 @@ export const AIConsolePage: React.FC = () => {
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <h3 className="ai-provider-name text-sm font-bold text-ink">{item.name}</h3>
                           {item.is_pinned === 1 && (
-                            <span className="text-xs px-1.5 py-0.2 rounded bg-warning-soft text-warning-ink font-bold">
+                            <span className="text-xs px-1.5 py-0.5 rounded bg-warning-soft text-warning-ink font-bold">
                               置顶
                             </span>
                           )}
                         </div>
 
                         {item.website_url && (
-                          <button type="button" onClick={() => handleOpenWebsite(item.website_url)}
-                            className="mt-0.5 flex items-center gap-0.5 text-xs text-action-ink" title="在默认浏览器中打开官网">
+                          <button type="button" onClick={() => void handleOpenWebsite(item.website_url)}
+                            className="mt-0.5 flex items-center gap-0.5 text-xs text-action-ink hover:underline" title="在默认浏览器中打开官网">
                             <span>官网入口</span>
                             <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
                           </button>
@@ -581,23 +541,26 @@ export const AIConsolePage: React.FC = () => {
                     {/* Action icons */}
                     <div className="flex shrink-0 items-center gap-1 text-secondary">
                       <button
+                        type="button"
                         title={item.is_pinned ? '取消置顶' : '置顶'}
-                        onClick={() => handleTogglePin(item)}
-                        className={`p-1.5 rounded hover:bg-wash transition-colors ${item.is_pinned ? 'text-warning-ink' : ''}`}
+                        onClick={() => void handleTogglePin(item)}
+                        className={`p-1.5 rounded-lg hover:bg-wash transition-colors ${item.is_pinned ? 'text-warning-ink' : ''}`}
                       >
                         <Pin className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         title="编辑配置"
                         onClick={() => handleOpenEdit(item)}
-                        className="p-1.5 rounded hover:bg-wash hover:text-action-ink transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-wash hover:text-action-ink transition-colors"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         title="删除配置"
                         onClick={() => setConfirmDeleteId(item.id)}
-                        className="p-1.5 rounded hover:bg-wash hover:text-danger-ink transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-wash hover:text-danger-ink transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -659,16 +622,18 @@ export const AIConsolePage: React.FC = () => {
                     <div className="pt-2 border-t border-stroke flex items-center justify-between gap-1.5 flex-wrap">
                       <div className="flex items-center gap-1.5">
                         <button
-                          onClick={() => handleRecordUsage(item.id, 1)}
-                          className="px-2.5 py-1 text-xs font-semibold bg-pane hover:bg-wash text-ink border border-stroke rounded-lg shadow-2xs transition-colors active:scale-95 flex items-center gap-1"
+                          type="button"
+                          onClick={() => void handleRecordUsage(item.id, 1)}
+                          className="px-2.5 py-1 text-xs font-semibold bg-pane hover:bg-raised text-ink border border-stroke rounded-lg shadow-2xs transition-colors flex items-center gap-1"
                           title="记录 1 次提问消耗（若未在倒计时将自动起算）"
                         >
                           <Plus className="w-3 h-3 text-violet-ink" />
                           <span>+1 消耗</span>
                         </button>
                         <button
-                          onClick={() => handleRecordUsage(item.id, 5)}
-                          className="px-2 py-1 text-xs font-medium bg-pane hover:bg-wash text-secondary border border-stroke rounded-lg shadow-2xs transition-colors active:scale-95"
+                          type="button"
+                          onClick={() => void handleRecordUsage(item.id, 5)}
+                          className="px-2 py-1 text-xs font-medium bg-pane hover:bg-raised text-secondary hover:text-ink border border-stroke rounded-lg shadow-2xs transition-colors"
                           title="记录 5 次提问消耗"
                         >
                           +5
@@ -678,8 +643,9 @@ export const AIConsolePage: React.FC = () => {
                       <div className="flex items-center gap-1.5">
                         {!countdown5h ? (
                           <button
-                            onClick={() => handleStart5hCountdown(item.id, item.window_5h_hours, true)}
-                            className="px-2.5 py-1 text-xs font-medium text-warning-ink bg-warning-soft hover:bg-warning-soft border border-warning-line rounded-lg transition-colors flex items-center gap-1"
+                            type="button"
+                            onClick={() => void handleStart5hCountdown(item.id, item.window_5h_hours, true)}
+                            className="px-2.5 py-1 text-xs font-medium text-warning-ink bg-warning-soft hover:brightness-95 border border-warning-line rounded-lg transition-all flex items-center gap-1"
                             title={`标记周期额度已用尽，并开始 ${item.window_5h_hours} 小时倒计时`}
                           >
                             <Play className="w-3 h-3" />
@@ -687,8 +653,9 @@ export const AIConsolePage: React.FC = () => {
                           </button>
                         ) : (
                           <button
-                            onClick={() => handleReset5h(item.id)}
-                            className="px-2 py-1 text-xs font-medium text-secondary hover:text-ink bg-pane border border-stroke rounded-lg transition-colors flex items-center gap-1"
+                            type="button"
+                            onClick={() => void handleReset5h(item.id)}
+                            className="px-2 py-1 text-xs font-medium text-secondary hover:text-ink bg-pane hover:bg-raised border border-stroke rounded-lg transition-colors flex items-center gap-1"
                             title="提前恢复满额并清除倒计时"
                           >
                             <RotateCcw className="w-3 h-3" />
@@ -700,7 +667,7 @@ export const AIConsolePage: React.FC = () => {
                   </div>
 
                   {/* Section 2: Weekly Quota Box */}
-                  <div className="mt-3 bg-pane border border-stroke rounded-xl p-3.5 space-y-2">
+                  <div className="mt-3 bg-wash border border-stroke rounded-xl p-3.5 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <div className="flex items-center gap-1.5 font-bold text-ink">
                         <Calendar className="w-3.5 h-3.5 text-action-ink" />
@@ -709,7 +676,7 @@ export const AIConsolePage: React.FC = () => {
 
                       {item.reset_weekly_at && (
                         <span className="text-xs text-secondary">
-                          {'周' + '一二三四五六日'[item.reset_weekly_day - 1]}重置 · 还有 <strong className="text-ink"><Countdown until={item.reset_weekly_at} weekly /></strong>
+                          {'周' + '一二三四五六日'[(item.reset_weekly_day || 1) - 1]}重置 · 还有 <strong className="text-ink"><Countdown until={item.reset_weekly_at} weekly /></strong>
                         </span>
                       )}
                     </div>
@@ -723,7 +690,7 @@ export const AIConsolePage: React.FC = () => {
                           剩余 {weekly.remaining} 次 ({weekly.remainingPercent}%)
                         </span>
                       </div>
-                      <div className="w-full bg-wash h-1.5 rounded-full overflow-hidden">
+                      <div className="w-full bg-raised h-1.5 rounded-full overflow-hidden">
                         <div
                           className="bg-action-solid h-full rounded-full transition-transform duration-300"
                           style={{ transform: `scaleX(${percentWeekly/100})`, transformOrigin: 'left' }}
@@ -748,8 +715,9 @@ export const AIConsolePage: React.FC = () => {
                   </div>
 
                   <button
-                    onClick={() => handleResetWeekly(item.id)}
-                    className="text-xs text-secondary hover:text-secondary flex items-center gap-0.5"
+                    type="button"
+                    onClick={() => void handleResetWeekly(item.id)}
+                    className="text-xs text-secondary hover:text-ink transition-colors flex items-center gap-0.5"
                     title="手动清零本周已用额度"
                   >
                     <span>重置周已用</span>
@@ -770,9 +738,10 @@ export const AIConsolePage: React.FC = () => {
                 <span>{editingItem ? '编辑 AI 服务商配置' : '添加 AI 服务商与额度监控'}</span>
               </h3>
               <button
+                type="button"
                 onClick={() => { if (!saving) setModalOpen(false); }}
                 aria-label="关闭服务商编辑器"
-                className="p-1 text-secondary hover:text-secondary rounded-lg"
+                className="icon-button"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -794,7 +763,7 @@ export const AIConsolePage: React.FC = () => {
                         className={`p-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
                           formProviderType === p.type
                             ? 'bg-violet-soft border-violet-line text-violet-ink font-bold ring-1 ring-violet-line'
-                            : 'bg-wash border-stroke text-secondary hover:bg-wash'
+                            : 'bg-wash border-stroke text-secondary hover:bg-raised'
                         }`}
                       >
                         <ProviderMark type={p.type} compact />
@@ -1022,15 +991,16 @@ export const AIConsolePage: React.FC = () => {
               <div className="pt-3 border-t border-rule flex justify-end gap-2">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => { if (!saving) setModalOpen(false); }}
-                  className="px-4 py-2 text-xs text-secondary bg-wash hover:bg-raised rounded-lg"
+                  className="button"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-onsolid bg-violet-solid hover:bg-violet-solid rounded-lg shadow-sm"
+                  className="button primary"
                 >
                   {saving ? '保存中…' : '保存配置'}
                 </button>

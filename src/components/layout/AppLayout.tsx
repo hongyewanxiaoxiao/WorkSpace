@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import { useAppearance } from '../../appearance/Appearance';
 import { Lenses } from '../../appearance/Lenses';
 import { Motion } from '../../appearance/Motion';
 import { Wallpaper } from '../../appearance/Wallpaper';
@@ -9,7 +10,8 @@ import { QuickCaptureModal } from '../quick-capture/QuickCaptureModal';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
-  const { settings, currentTab, ready } = useWorkbench();
+  const { currentTab, ready } = useWorkbench();
+  const { options } = useAppearance();
   const shell = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLElement>(null);
   useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [currentTab]);
@@ -45,12 +47,13 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     };
     const observer = new MutationObserver(sync);
     observer.observe(root, { attributeFilter: ['data-theme', 'style'] });
+    observer.observe(element, { attributeFilter: ['data-accent'] });
     sync();
     return () => observer.disconnect();
   }, []);
 
   return (
-    <div ref={shell} className="app-shell" data-accent={settings?.accent_color ?? 'blue'} data-font={settings?.font_size ?? 'medium'}>
+    <div ref={shell} className="app-shell" data-accent={options.accent_color} data-font={options.font_size}>
       <Wallpaper /><Lenses/><Motion/>
       <a className="skip-content" href="#main-content">跳至主内容</a>
       <Sidebar />

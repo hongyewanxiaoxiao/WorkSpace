@@ -34,7 +34,7 @@ export const Header: React.FC = () => {
         </button>
       </div>
       {appearance&&<Dialog title="快捷外观" onClose={()=>setAppearance(false)} className="appearance-popover">
-        <div className="section-heading"><h3>快捷外观</h3><button className="icon-button" aria-label="关闭外观" onClick={()=>setAppearance(false)}><X size={17}/></button></div>
+        <div className="section-heading"><h3>快捷外观</h3><button type="button" className="icon-button" aria-label="关闭外观" onClick={()=>setAppearance(false)}><X size={17}/></button></div>
         <AppearanceControls/></Dialog>}
     </header>
   );

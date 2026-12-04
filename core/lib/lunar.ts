@@ -37,10 +37,9 @@ export function formatDateYMD(d: Date): string {
 }
 
 export function getDiffDays(today: Date, target: Date): number {
-  const t1 = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const t2 = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
-  const diffTime = t2 - t1;
-  return Math.round(diffTime / (1000 * 60 * 60 * 24));
+  const t1 = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const t2 = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+  return (t2 - t1) / 86_400_000;
 }
 
 
@@ -60,11 +59,14 @@ interface AnniversaryDate {
 const lunarYears = new Map<number, ReturnType<typeof LunarYear.fromYear>>();
 function lunarYear(year: number) {
   let info = lunarYears.get(year);
-  if (!info) {
-    info = LunarYear.fromYear(year);
-    if (lunarYears.size >= 4) lunarYears.delete(lunarYears.keys().next().value!);
+  if (info) {
+    lunarYears.delete(year);
     lunarYears.set(year, info);
+    return info;
   }
+  info = LunarYear.fromYear(year);
+  if (lunarYears.size >= 32) lunarYears.delete(lunarYears.keys().next().value!);
+  lunarYears.set(year, info);
   return info;
 }
 
@@ -96,11 +98,17 @@ function dateInYear(item: AnniversaryDate, year: number): { date: Date; note?: s
   return { date: new Date(solar.getYear(), solar.getMonth() - 1, solar.getDay()), note: notes.join('，') || undefined };
 }
 
+function parseCreatedDate(value: string): Date | null {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(value + 'T00:00:00') : new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
 export function nextOccurrence(item: AnniversaryDate, today: Date) {
   const currentYear = calendarYear(item.calendar_type, today);
   const repeats = item.repeat_yearly !== 0;
+  const created = item.created_at ? parseCreatedDate(item.created_at) : null;
   const year = repeats ? Math.max(currentYear, item.birth_year ?? currentYear) :
-    item.birth_year ?? (item.created_at ? calendarYear(item.calendar_type, new Date(item.created_at)) : currentYear);
+    item.birth_year ?? (created ? calendarYear(item.calendar_type, created) : currentYear);
   let event = dateInYear(item, year), eventYear = year;
   if (repeats && getDiffDays(today, event.date) < 0) event = dateInYear(item, ++eventYear);
   return { ...event, year: eventYear, remaining: getDiffDays(today, event.date) };

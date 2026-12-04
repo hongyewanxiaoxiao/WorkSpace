@@ -62,7 +62,7 @@ export function Picker({
   };
   const searchInput = useRef<HTMLInputElement>(null);
   const shared = { value: current, onValueChange: change, name, disabled, required, modal: false };
-  const trigger = { id, 'aria-label': label, 'data-field': name, className: 'picker-trigger ' + className };
+  const trigger = { id, 'aria-label': label, 'data-field': name, className: className ? 'picker-trigger ' + className : 'picker-trigger' };
   const content = (
     <>
       <ChevronDown className="picker-chevron" aria-hidden size={15} />

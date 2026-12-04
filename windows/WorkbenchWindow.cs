@@ -25,10 +25,12 @@ namespace Workbench
         private const string ResourceHost = "workbench.invalid";
         private const string AppPage = "https://" + ResourceHost + "/index.html";
         private const int ImmersiveDarkMode = 20;
+        private const int ImmersiveDarkModeLegacy = 19;
         private const int CaptionColor = 35;
         private const int CaptionTextColor = 36;
         private const int DefaultDwmColor = -1;
         private readonly WebView2 browser;
+        private readonly Icon appIcon;
         private readonly NotifyIcon tray;
         private readonly ContextMenuStrip trayMenu;
         private readonly Timer maintenanceTimer = new Timer { Interval = 30000 };
@@ -65,21 +67,22 @@ namespace Workbench
             pendingAutoStart = autoStart;
             Opacity = 0;
             if (autoStart) ShowInTaskbar = false;
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            Icon = appIcon;
             Text = "我的工作台";
             Size = new Size(1260, 840);
             MinimumSize = new Size(980, 640);
             StartPosition = FormStartPosition.CenterScreen;
 
-            browser = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(241, 245, 249) };
+            browser = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(227, 237, 241) };
             Controls.Add(browser);
             trayMenu = new ContextMenuStrip();
             trayMenu.Items.Add("打开工作台", null, delegate { ShowWorkbench(); });
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("退出", null, delegate { RequestClose(true); });
-            tray = new NotifyIcon { Text = Text, Icon = Icon, ContextMenuStrip = trayMenu };
+            tray = new NotifyIcon { Text = Text, Icon = appIcon, ContextMenuStrip = trayMenu };
             tray.DoubleClick += delegate { ShowWorkbench(); };
-            tray.BalloonTipClicked += delegate { ShowWorkbench(); };
+            tray.BalloonTipClicked += delegate { if (!trayEnabled) tray.Visible = false; ShowWorkbench(); };
             tray.BalloonTipClosed += delegate { if (!trayEnabled) tray.Visible = false; };
 
             maintenanceTimer.Tick += delegate { SendMaintenance(false); };
@@ -125,10 +128,18 @@ namespace Workbench
             var dark = !highContrast && darkTitleBar ? 1 : 0;
             var background = highContrast ? DefaultDwmColor : titleBarBackground;
             var text = highContrast ? DefaultDwmColor : titleBarText;
-            DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref dark, sizeof(int));
-            // Older Windows builds ignore custom caption colors and keep their native frame.
-            DwmSetWindowAttribute(Handle, CaptionColor, ref background, sizeof(int));
-            DwmSetWindowAttribute(Handle, CaptionTextColor, ref text, sizeof(int));
+            browser.DefaultBackgroundColor = dark != 0 ? Color.FromArgb(17, 31, 43) : Color.FromArgb(227, 237, 241);
+            if (!IsHandleCreated) return;
+            try
+            {
+                if (DwmSetWindowAttribute(Handle, ImmersiveDarkMode, ref dark, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(Handle, ImmersiveDarkModeLegacy, ref dark, sizeof(int));
+                // Older Windows builds ignore custom caption colors and keep their native frame.
+                DwmSetWindowAttribute(Handle, CaptionColor, ref background, sizeof(int));
+                DwmSetWindowAttribute(Handle, CaptionTextColor, ref text, sizeof(int));
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
         }
 
         protected override async void OnShown(EventArgs e)
@@ -251,7 +262,7 @@ namespace Workbench
 
         private void HandleRequest(int id, string operation, object[] args)
         {
-            if (IsDisposed || allowExit || !IsAppPage(browser.CoreWebView2.Source)) return;
+            if (IsDisposed || allowExit || browser.CoreWebView2 == null || !IsAppPage(browser.CoreWebView2.Source)) return;
             try
             {
                 var value = Dispatch(operation, args);
@@ -319,9 +330,11 @@ namespace Workbench
                     ApplyTitleBarColors();
                     return null;
                 case "system:notify":
+                    var tipTitle = TextArgument(args, 0, 63);
+                    var tipBody = TextArgument(args, 1, 255);
+                    if (String.IsNullOrWhiteSpace(tipBody)) return false;
                     tray.Visible = true;
-                    tray.ShowBalloonTip(6000, TextArgument(args, 0, 63),
-                        TextArgument(args, 1, 255), ToolTipIcon.Info);
+                    tray.ShowBalloonTip(6000, tipTitle, tipBody, ToolTipIcon.Info);
                     return true;
                 case "system:openDataDirectory":
                     Process.Start(new ProcessStartInfo(storage.DataDirectory) { UseShellExecute = true });
@@ -425,6 +438,7 @@ namespace Workbench
             if (activationWatch != null) return;
             activationWatch = ThreadPool.RegisterWaitForSingleObject(activation, delegate
             {
+                if (IsDisposed) return;
                 try { BeginInvoke((Action)ShowWorkbench); }
                 catch (InvalidOperationException) { }
             }, null, Timeout.Infinite, false);
@@ -512,6 +526,7 @@ namespace Workbench
         {
             closeTimer.Stop();
             closeToken = null;
+            if (IsDisposed || allowExit) return;
             ShowWorkbench();
             MessageBox.Show(this, "工作台尚未确认笔记保存。请检查编辑器中的保存状态，再关闭窗口。",
                 "我的工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -521,7 +536,7 @@ namespace Workbench
         {
             const int powerBroadcast = 0x0218;
             const int resumeAutomatic = 0x0012;
-            if (m.Msg == powerBroadcast && m.WParam.ToInt32() == resumeAutomatic) SendMaintenance(true);
+            if (m.Msg == powerBroadcast && m.WParam == (IntPtr)resumeAutomatic) SendMaintenance(true);
             base.WndProc(ref m);
         }
 
@@ -541,6 +556,8 @@ namespace Workbench
         {
             if (IsDisposed || allowExit) return;
             maintenanceTimer.Stop();
+            closeTimer.Stop();
+            closeToken = null;
             Environment.ExitCode = 1;
             ShowWorkbench();
             allowExit = true;
@@ -555,8 +572,12 @@ namespace Workbench
                 if (activationWatch != null) activationWatch.Unregister(null);
                 maintenanceTimer.Dispose();
                 closeTimer.Dispose();
+                tray.Visible = false;
+                tray.Icon = null;
                 tray.Dispose();
                 trayMenu.Dispose();
+                Icon = null;
+                if (appIcon != null) appIcon.Dispose();
             }
             base.Dispose(disposing);
         }

@@ -218,7 +218,7 @@ function optics(canvas: HTMLCanvasElement, preset: string, animate: boolean, cro
     gl!.uniform4f(u.art, full.x - area.x, full.y - area.y, full.width, full.height);
     gl!.uniform1i(u.scene, Math.max(0, scene));
     if (animate && (scene === 1 || scene === 2)) {
-      if (lastTick) phase += (t - lastTick) / 7500;
+      if (lastTick) phase += Math.min(100, Math.max(0, t - lastTick)) / 7500;
       lastTick = t;
     }
     gl!.uniform1f(u.clockTime, phase);

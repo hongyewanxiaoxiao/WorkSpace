@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ExternalLink, Globe, Key, Plus, Save, Trash2, UserRound } from 'lucide-react';
 import { useWorkbench } from '../contexts/WorkbenchContext';
 import { UserProfile } from '../types';
@@ -13,10 +13,12 @@ export function ProfilePage() {
   const [draft, setForm] = useState<typeof empty | null>(null);
   const form = draft ?? userProfile ?? empty;
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (saving) return;
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       await window.electronAPI.profile.update({
@@ -31,6 +33,7 @@ export function ProfilePage() {
     } catch (error) {
       showToast(`保存失败：${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

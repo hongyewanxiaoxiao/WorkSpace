@@ -169,16 +169,18 @@ export const NotesPage: React.FC = () => {
   });
 
   const archive = () => action(async () => {
-    if (!draft) return;
-    await window.electronAPI.notes.save({ id: draft.id, is_archived: view === 'archived' ? 0 : 1 });
+    const active = currentDraft.current;
+    if (!active) return;
+    await window.electronAPI.notes.save({ id: active.id, is_archived: view === 'archived' ? 0 : 1 });
     load(null);
     await refreshNotes();
     showToast(view === 'archived' ? '已取消归档' : '已归档');
   });
 
   const remove = () => action(async () => {
-    if (!draft) return;
-    await window.electronAPI.notes.delete(draft.id);
+    const active = currentDraft.current;
+    if (!active) return;
+    await window.electronAPI.notes.delete(active.id);
     setConfirmDelete(false);
     load(null);
     await refreshNotes();
@@ -337,8 +339,8 @@ export const NotesPage: React.FC = () => {
             <label className="form-field">计划日期<input type="date" value={conversion.date}
               onChange={event => setConversion({ ...conversion, date: event.target.value })} /></label>
             <div className="modal-actions">
-              <button type="button" className="button" onClick={() => setConversion(null)}>取消</button>
-              <button type="submit" className="button primary" disabled={working}>创建任务</button>
+              <button type="button" className="button" disabled={working} onClick={() => setConversion(null)}>取消</button>
+              <button type="submit" className="button primary" disabled={working || !conversion.title.trim()}>创建任务</button>
             </div>
           </form>
         </Dialog>

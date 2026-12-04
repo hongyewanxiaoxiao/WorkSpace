@@ -21,6 +21,7 @@ function trackPresses() {
     my = 0;
   const control = (target: EventTarget | null) => {
     if (!(target instanceof Element)) return null;
+    if (target.matches('input:not([type="radio"],[type="button"],[type="submit"],[type="reset"]),textarea')) return null;
     const el = target.closest<HTMLElement>(interactive);
     return el && !el.closest('[inert],:disabled,[aria-disabled="true"]') ? el : null;
   };
@@ -73,7 +74,7 @@ function trackPresses() {
       clearLight();
       return;
     }
-    if (el !== lit) {
+    if (el !== lit || !lit.isConnected) {
       lit = el;
       rect = el.getBoundingClientRect();
       light.style.width = rect.width + 'px';
@@ -98,10 +99,14 @@ function trackPresses() {
     if (lit && (!(e.relatedTarget instanceof Node) || !lit.contains(e.relatedTarget))) clearLight();
   };
   const keydown = (e: KeyboardEvent) => {
-    if (!e.repeat && (e.key === ' ' || e.key === 'Enter')) press(control(e.target));
+    if (!e.repeat && !e.isComposing && (e.key === ' ' || e.key === 'Enter')) press(control(e.target));
   };
   const keyup = (e: KeyboardEvent) => {
     if (e.key === ' ' || e.key === 'Enter') release();
+  };
+  const onBlur = () => {
+    release();
+    clearLight();
   };
   const abort = new AbortController(),
     opts = { capture: true, signal: abort.signal };
@@ -113,7 +118,7 @@ function trackPresses() {
   document.addEventListener('keydown', keydown, opts);
   document.addEventListener('keyup', keyup, opts);
   // Moving focus between controls must not cancel the press that moved it.
-  window.addEventListener('blur', release, { signal: abort.signal });
+  window.addEventListener('blur', onBlur, { signal: abort.signal });
   window.addEventListener('resize', clearLight, opts);
   document.addEventListener('scroll', clearLight, { ...opts, passive: true });
   return () => {
@@ -133,23 +138,40 @@ function trackTabs(reduced: boolean) {
   let frame = 0;
   const draw = () => {
     frame = 0;
+    const updates: Array<{
+      state: { pill: HTMLElement; vertical: boolean; blockSize?: number; item?: HTMLElement; box?: number[]; animation?: Animation };
+      item: HTMLElement | null;
+      box?: number[];
+      old?: number[];
+      current?: DOMMatrix;
+    }> = [];
+    // Batch all layout reads before mutating styles to prevent forced synchronous layouts.
     for (const el of dirty) {
-      const state = groups.get(el),
-        item = el.querySelector<HTMLElement>(':scope > [aria-current="page"],:scope > [aria-pressed="true"]');
+      const state = groups.get(el);
       if (!state) continue;
+      const item = el.querySelector<HTMLElement>(':scope > [aria-current="page"],:scope > [aria-pressed="true"]');
       if (!item) {
+        updates.push({ state, item: null });
+        continue;
+      }
+      const { pill, vertical } = state;
+      const box = [vertical ? 0 : item.offsetLeft, item.offsetTop, vertical ? 1 : item.offsetWidth, item.offsetHeight];
+      const old = state.box;
+      const switching = state.item !== item;
+      state.item = item;
+      if (old && old.every((n, i) => n === box[i])) continue;
+      const current = old && switching && !reduced ? new DOMMatrix(getComputedStyle(pill).transform) : undefined;
+      updates.push({ state, item, box, old, current });
+    }
+    dirty.clear();
+    for (const { state, item, box, old, current } of updates) {
+      if (!item || !box) {
         state.pill.hidden = true;
         state.animation?.cancel();
         state.item = state.box = undefined;
         continue;
       }
       const { pill, vertical } = state;
-      const box = [vertical ? 0 : item.offsetLeft, item.offsetTop, vertical ? 1 : item.offsetWidth, item.offsetHeight],
-        old = state.box;
-      const switching = state.item !== item;
-      state.item = item;
-      if (old && old.every((n, i) => n === box[i])) continue;
-      const current = old && switching && !reduced ? new DOMMatrix(getComputedStyle(pill).transform) : undefined;
       pill.hidden = false;
       if (!vertical) pill.style.width = box[2] + 'px';
       pill.style.height = box[3] + 'px';
@@ -160,7 +182,7 @@ function trackTabs(reduced: boolean) {
         state.animation = pill.animate(
           [
             {
-              transform: `translate(${current.e}px,${current.f}px) scale(${old[2] * current.a / box[2]},${old[3] * current.d / box[3]})`,
+              transform: `translate(${current.e}px,${current.f}px) scale(${(old[2] * current.a) / box[2]},${(old[3] * current.d) / box[3]})`,
             },
             { transform: end },
           ],
@@ -168,7 +190,6 @@ function trackTabs(reduced: boolean) {
         );
       state.box = box;
     }
-    dirty.clear();
   };
   const mark = (el: HTMLElement) => {
     dirty.add(el);
@@ -209,9 +230,11 @@ function trackTabs(reduced: boolean) {
       }
       for (const node of r.addedNodes) if (node instanceof Element) visit(node);
     }
-    for (const [el] of groups)
+    for (const [el, s] of groups)
       if (!el.isConnected) {
+        s.animation?.cancel();
         resize.unobserve(el);
+        dirty.delete(el);
         groups.delete(el);
       }
   });
@@ -225,7 +248,10 @@ function trackTabs(reduced: boolean) {
     observer.disconnect();
     resize.disconnect();
     cancelAnimationFrame(frame);
-    for (const s of groups.values()) s.pill.remove();
+    for (const s of groups.values()) {
+      s.animation?.cancel();
+      s.pill.remove();
+    }
   };
 }
 export function Motion() {

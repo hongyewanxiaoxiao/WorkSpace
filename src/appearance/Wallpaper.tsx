@@ -103,13 +103,15 @@ export function Wallpaper() {
     try {
       setSampled({ key, ...sample(el) });
       if (animated) {
-        const canvas = document.createElement('canvas');
         const image = el as HTMLImageElement;
-        const ratio = Math.min(1, 1600 / image.naturalWidth, 1000 / image.naturalHeight);
-        canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
-        canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
-        canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
-        setPoster({ key, url: canvas.toDataURL('image/webp', 0.85) });
+        if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+          const canvas = document.createElement('canvas');
+          const ratio = Math.min(1, 1600 / image.naturalWidth, 1000 / image.naturalHeight);
+          canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+          canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+          canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+          setPoster({ key, url: canvas.toDataURL('image/webp', 0.85) });
+        }
       }
     } catch {
       /* Native media can still play if this runtime disallows canvas sampling. */

@@ -13,6 +13,8 @@ export function createMaintenance(
   const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 
   async function scan() {
+    const refresh = refreshRequested;
+    refreshRequested = false;
     const errors: string[] = [];
     let backedUp = false;
     try { backedUp = db.checkDailyAutoBackup(); }
@@ -25,9 +27,8 @@ export function createMaintenance(
     } catch (error) { errors.push('纪念日提醒未完成：' + describe(error)); }
 
     const message = errors.join('\n');
-    if (refreshRequested || backedUp || message !== lastError) publish(message && message !== lastError ? message : undefined);
+    if (refresh || backedUp || message !== lastError) publish(message && message !== lastError ? message : undefined);
     lastError = message;
-    refreshRequested = false;
   }
   return async (resumed = false) => {
     refreshRequested ||= resumed;

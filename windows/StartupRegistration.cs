@@ -9,6 +9,7 @@ namespace Workbench
         {
             using (var run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
             {
+                if (run == null) throw new InvalidOperationException("无法访问当前用户的开机启动注册表项。");
                 const string name = "MyWorkbench";
                 string command = "\"" + executable + "\" --autostart";
                 string current = run.GetValue(name) as string;

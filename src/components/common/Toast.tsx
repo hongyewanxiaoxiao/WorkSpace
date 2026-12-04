@@ -16,7 +16,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const show = useCallback<ShowToast>((message, type = 'success', retry) => {
     const toast = { id: crypto.randomUUID(), message, type, retry };
-    setToasts(old => [...old.filter(t => t.message !== message || t.type !== type).slice(-1), toast]);
+    setToasts(old => {
+      const leaving = old.filter(t => t.leaving);
+      const active = old.filter(t => !t.leaving && (t.message !== message || t.type !== type)).slice(-1);
+      return [...leaving, ...active, toast];
+    });
   }, []);
   const dismiss = useCallback((id: string) =>
     setToasts(old => old.map(t => t.id === id && !t.leaving ? { ...t, leaving: true } : t)), []);
@@ -50,9 +54,10 @@ function ToastItem({ toast, dismiss, discard }: { toast: Toast } & ToastActions)
       <span className="min-w-0">{toast.message}</span>
       {toast.retry && <button type="button" className="text-action" onClick={() => { dismiss(toast.id); toast.retry?.(); }}>重试</button>}
       <button
+        type="button"
         aria-label="关闭提示"
         onClick={() => dismiss(toast.id)}
-        className="text-secondary hover:text-secondary transition-colors ml-2"
+        className="text-secondary hover:text-ink transition-colors ml-2"
       >
         <X className="w-4 h-4" />
       </button>
@@ -64,12 +69,14 @@ function ToastContainer({ toasts, dismiss, discard }: { toasts: Toast[] } & Toas
   const stack=useRef<HTMLDivElement>(null), previous=useRef(new Map<string,number>());
   useLayoutEffect(()=>{
     const next=new Map<string,number>();
+    const moves: Array<{ el: HTMLElement; delta: number }> = [];
     stack.current?.querySelectorAll<HTMLElement>('[data-toast]').forEach(el=>{
       const key=el.dataset.toast!,pos=el.offsetTop,old=previous.current.get(key);
-      if(old!==undefined && old!==pos && document.documentElement.dataset.reduced!=='true')
-        el.animate([{translate:`0 ${old-pos}px`},{translate:'0 0'}],{duration:180,easing:'ease-out'});
+      if(old!==undefined && old!==pos) moves.push({ el, delta: old - pos });
       next.set(key,pos);
     });
+    if(document.documentElement.dataset.reduced!=='true')
+      for(const { el, delta } of moves) el.animate([{translate:`0 ${delta}px`},{translate:'0 0'}],{duration:180,easing:'ease-out'});
     previous.current=next;
   },[toasts]);
   if (toasts.length === 0) return null;

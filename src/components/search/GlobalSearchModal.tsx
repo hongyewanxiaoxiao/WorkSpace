@@ -73,7 +73,8 @@ export function GlobalSearchModal() {
             if (event.nativeEvent.isComposing || matches.length === 0) return;
             if (event.key === 'Enter') {
               event.preventDefault();
-              void go(matches[selected]);
+              const item = matches[selected];
+              if (item) void go(item);
             } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
               event.preventDefault();
               const direction = event.key === 'ArrowUp' ? -1 : 1;
@@ -92,7 +93,7 @@ export function GlobalSearchModal() {
       </div>
       <div className="palette-results" aria-busy={loading}>
         {loading && <p className="panel-empty" role="status">正在搜索…</p>}
-        {error && <div className="panel-empty">{error} <button className="button small" onClick={() => setRetry(value => value + 1)}>重试</button></div>}
+        {error && <div className="panel-empty">{error} <button type="button" className="button small" onClick={() => setRetry(value => value + 1)}>重试</button></div>}
         {!error && !loading && matches.length === 0 && (
           <p className="panel-empty">{query.trim() ? '未找到匹配记录' : '输入关键词开始搜索'}</p>
         )}

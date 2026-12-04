@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -26,10 +28,29 @@ namespace Workbench
         }
 
         internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        internal const long DbLimit = 1024L * 1024 * 1024;
         private const string DatabaseName = "workbench.db";
         private const string Metadata = "manifest.json";
-        private const long DbLimit = 1024L * 1024 * 1024;
         private const long MediaLimit = 256L * 1024 * 1024;
+
+        internal static void ReplaceAtomic(string temporary, string target)
+        {
+            const int replaceExisting = 1;
+            const int writeThrough = 8;
+            if (!MoveFileEx(temporary, target, replaceExisting | writeThrough))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        internal static void DeleteQuietly(string path)
+        {
+            if (String.IsNullOrEmpty(path)) return;
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string existingFile, string newFile, int flags);
 
         internal static string TempDirectory()
         {
@@ -38,9 +59,9 @@ namespace Workbench
 
         internal static void Clean(string stage)
         {
-            if (stage == null) return;
+            if (stage == null || !Directory.Exists(stage)) return;
             foreach (string name in new[] { DatabaseName, "wallpaper", Metadata })
-                File.Delete(Path.Combine(stage,name));
+                DeleteQuietly(Path.Combine(stage, name));
             Directory.Delete(stage);
         }
 
@@ -82,7 +103,8 @@ namespace Workbench
                         manifest.databaseSha256 = AddFile(zip,DatabaseName,database,DbLimit,CompressionLevel.Optimal);
                         if (wallpaper != null)
                         {
-                            if (!WallpaperFiles.IsReadable(dataDirectory,wallpaper)) throw new IOException("当前自定义壁纸缺失，无法完成整包备份。");
+                            if (!WallpaperFiles.ValidName(wallpaper) || !WallpaperFiles.IsReadable(dataDirectory, wallpaper))
+                                throw new IOException("当前自定义壁纸缺失，无法完成整包备份。");
                             using (var input = File.OpenRead(Path.Combine(WallpaperFiles.DirectoryPath(dataDirectory),wallpaper)))
                                 manifest.mediaSha256=AddFile(zip,"backgrounds/"+wallpaper,input,MediaLimit,CompressionLevel.NoCompression);
                         }
@@ -90,9 +112,9 @@ namespace Workbench
                     }
                     file.Flush(true);
                 }
-                if (File.Exists(target)) File.Replace(temp,target,null); else File.Move(temp,target);
+                ReplaceAtomic(temp, target);
             }
-            finally { File.Delete(temp); }
+            finally { DeleteQuietly(temp); }
         }
 
         private static void Extract(ZipArchive archive,string entry,string path,string expected,long limit)
@@ -142,7 +164,8 @@ namespace Workbench
 
         internal static string CopyLegacyMedia(string sourceDirectory, string directory, string name)
         {
-            if (!WallpaperFiles.IsReadable(sourceDirectory, name)) return null;
+            if (String.IsNullOrEmpty(sourceDirectory) || !WallpaperFiles.ValidName(name) || !WallpaperFiles.IsReadable(sourceDirectory, name))
+                return null;
             using (var source = File.OpenRead(Path.Combine(sourceDirectory, "backgrounds", name)))
             {
                 try { WallpaperFiles.CheckMedia(source, Path.GetExtension(name)); }
@@ -181,7 +204,7 @@ namespace Workbench
                 File.Move(temp, target);
                 return new Installed { name = name, created = true };
             }
-            finally {File.Delete(temp);}
+            finally { DeleteQuietly(temp); }
         }
     }
 }

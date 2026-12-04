@@ -1,7 +1,8 @@
 export type Spring = { x: number; v: number; target: number; at: number };
 // Exact underdamped solution. The same press travels the same distance at any display rate.
 export function advance(s: Spring, time: number) {
-  const dt = Math.max(0, time - s.at) / 1000,
+  if (time <= s.at) return;
+  const dt = (time - s.at) / 1000,
     decay = 24,
     omega = 18;
   const d = s.x - s.target,

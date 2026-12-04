@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, ArrowUpRight, Wallet, Plus } from 'lucide-react';
 import { money, monthSummary, type Book } from '../../core/finance';
 import { useWorkbench } from '../contexts/WorkbenchContext';
@@ -6,6 +6,7 @@ import { useWorkbench } from '../contexts/WorkbenchContext';
 export function PrivacyButton() {
   const { settings, refreshSettings, showToast } = useWorkbench();
   const hidden = !!settings?.finance_private;
+  const busy = useRef(false);
   return (
     <button
       className="icon-button"
@@ -13,11 +14,15 @@ export function PrivacyButton() {
       aria-pressed={hidden}
       aria-label={hidden ? '显示金额' : '隐藏金额'}
       onClick={async () => {
+        if (busy.current) return;
+        busy.current = true;
         try {
           await window.electronAPI.settings.update({ finance_private: !hidden });
           await refreshSettings();
         } catch (e) {
           showToast(e instanceof Error ? e.message : '金额隐私设置保存失败', 'error');
+        } finally {
+          busy.current = false;
         }
       }}
     >
@@ -37,7 +42,7 @@ export function DashboardLedger() {
         </span>
         <h3>本月账本</h3>
         <PrivacyButton />
-        <button className="icon-button" aria-label="打开记账本" onClick={() => void setCurrentTab('ledger')}>
+        <button type="button" className="icon-button" aria-label="打开记账本" onClick={() => void setCurrentTab('ledger')}>
           <ArrowUpRight size={18} />
         </button>
       </div>
@@ -51,7 +56,7 @@ export function DashboardLedger() {
           <strong>{money(s.income, hidden)}</strong>
         </div>
       </div>
-      <button className="button small" onClick={() => void openRecord('ledger', 'new')}>
+      <button type="button" className="button small" onClick={() => void openRecord('ledger', 'new')}>
         <Plus size={15} />
         记一笔
       </button>
@@ -81,7 +86,7 @@ export function Budget({
     <section className="surface ledger-panel">
       <header className="section-heading">
         <h3>月度预算</h3>
-        <button className="text-action" onClick={edit}>
+        <button type="button" className="text-action" onClick={edit}>
           {s.budget ? '调整预算' : '设置预算'}
         </button>
       </header>
@@ -160,7 +165,8 @@ export function Insights({ book, month, hidden }: { book: Book; month: string; h
                     r="44"
                     fill="none"
                     stroke={tones[i % tones.length]}
-                    strokeWidth="13"
+                    strokeWidth={hint?.label === name ? '15.5' : '13'}
+                    opacity={hint && hint.label !== name && ranked.some(([k]) => k === hint.label) ? 0.45 : 1}
                     pathLength="100"
                     transform="rotate(-90 60 60)"
                     strokeDasharray={portion + ' ' + (100 - portion)}
@@ -169,7 +175,7 @@ export function Insights({ book, month, hidden }: { book: Book; month: string; h
                   />
                 );
               })}
-              <text x="60" y="64" textAnchor="middle">
+              <text x="60" y="60" textAnchor="middle" dominantBaseline="central">
                 {ranked.length} 类
               </text>
             </svg>
