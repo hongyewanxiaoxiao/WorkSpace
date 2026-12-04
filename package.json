@@ -1,6 +1,6 @@
 {
   "name": "my-workbench",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "我的工作台 - Windows 个人桌面工作台",
   "main": "dist-electron/electron/main.js",
   "scripts": {
