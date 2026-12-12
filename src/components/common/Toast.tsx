@@ -68,15 +68,18 @@ function ToastItem({ toast, dismiss, discard }: { toast: Toast } & ToastActions)
 function ToastContainer({ toasts, dismiss, discard }: { toasts: Toast[] } & ToastActions) {
   const stack=useRef<HTMLDivElement>(null), previous=useRef(new Map<string,number>());
   useLayoutEffect(()=>{
+    // The stack grows upward from a fixed bottom edge.
+    const height = stack.current?.offsetHeight ?? 0;
     const next=new Map<string,number>();
     const moves: Array<{ el: HTMLElement; delta: number }> = [];
     stack.current?.querySelectorAll<HTMLElement>('[data-toast]').forEach(el=>{
-      const key=el.dataset.toast!,pos=el.offsetTop,old=previous.current.get(key);
+      const key=el.dataset.toast!,pos=el.offsetTop-height,old=previous.current.get(key);
       if(old!==undefined && old!==pos) moves.push({ el, delta: old - pos });
       next.set(key,pos);
     });
     if(document.documentElement.dataset.reduced!=='true')
-      for(const { el, delta } of moves) el.animate([{translate:`0 ${delta}px`},{translate:'0 0'}],{duration:180,easing:'ease-out'});
+      for(const { el, delta } of moves) el.animate([{translate:`0 ${delta}px`},{translate:'0 0'}],
+        {duration:180,easing:'cubic-bezier(.23,1,.32,1)',composite:'add'});
     previous.current=next;
   },[toasts]);
   if (toasts.length === 0) return null;

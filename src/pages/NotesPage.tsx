@@ -114,8 +114,8 @@ export const NotesPage: React.FC = () => {
   };
 
   const select = async (note: Note) => {
-    if (currentDraft.current?.id === note.id) return;
     const sequence = ++selectionRequest.current;
+    if (currentDraft.current?.id === note.id) return;
     if (!busy.current && await flush() && sequence === selectionRequest.current) load(note);
   };
 
@@ -313,7 +313,7 @@ export const NotesPage: React.FC = () => {
                     });
                   }}><ListTodo size={16} />插入清单项</button>
                   <button type="button" className="button small" disabled={working}
-                    onClick={() => setConversion({ title: draft.title || draft.content.slice(0, 30) || '新建任务', date: today })}>
+                    onClick={() => setConversion({ title: draft.title.trim() || draft.content.trim().match(/^.{1,30}/u)?.[0] || '新建任务', date: today })}>
                     转为任务
                   </button>
                 </div>

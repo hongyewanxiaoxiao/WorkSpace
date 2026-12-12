@@ -279,6 +279,12 @@
   background: var(--wash);
   font-size: var(--small-size);
 }
+.note-source .text-action {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .appearance-controls {
   gap: 14px;
 }
@@ -630,6 +636,9 @@
 .picker-popup[data-ending-style] {
   opacity: 0;
   transform: translateY(-3px);
+}
+.picker-popup[data-side='top']:is([data-starting-style], [data-ending-style]) {
+  transform: translateY(3px);
 }
 .picker-list {
   display: grid;

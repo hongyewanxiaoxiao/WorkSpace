@@ -4,6 +4,9 @@ const path = require('node:path');
 const { desktop } = require('./upgrade-driver');
 
 async function samples(app, selector, action, text = '') {
+  // Start sampling the disclosure once the page, sheet and picker have reached their open positions.
+  await app.until(() => [...document.querySelectorAll('.page-transition, [role=dialog], .picker-popup')]
+    .every(el => el.getAnimations().every(animation => animation.playState !== 'running')));
   return app.run(async (selector, action, text) => {
     const el = document.querySelector(selector);
     const button = [...document.querySelectorAll(action)].find(node => !text || node.textContent.trim() === text);
@@ -131,9 +134,18 @@ async function verifySidebar(app) {
   await app.until(() => document.querySelector('.app-sidebar').offsetWidth === 69);
   assert(await app.run(() => document.querySelector('.app-sidebar').getAnimations().length === 0 && document.activeElement?.getAttribute('aria-label') === '展开导航'));
   await app.until(async () => (await electronAPI.settings.get()).sidebar_mode === 'compact');
+  await app.click('[aria-label="快捷外观"]');
+  await app.until(() => document.querySelector('.app-sidebar').inert);
   await app.client.send('Emulation.setEmulatedMedia', { features: [] });
-  await app.until(() => document.documentElement.dataset.reduced === 'false');
-  return { viewport, mousePresses, cycles, reverse, autoBreakpoint: true, reducedMotionAndSpace: true };
+  await app.until(() => document.documentElement.dataset.reduced === 'false' && !!document.querySelector('.pointer-sheen'));
+  await app.click('[aria-label="关闭外观"]');
+  await app.until(() => !document.querySelector('.app-sidebar').inert);
+  assert(await app.run(() => {
+    const pill = document.querySelector('#workbench-nav .glass-indicator');
+    const selected = document.querySelector('#workbench-nav [aria-current="page"]');
+    return !!pill && Math.abs(pill.getBoundingClientRect().y - selected.getBoundingClientRect().y) < 0.7;
+  }), 'lost the selected navigation indicator after changing motion preferences in a dialog');
+  return { viewport, mousePresses, cycles, reverse, autoBreakpoint: true, reducedMotionAndSpace: true, restoredIndicator: true };
 }
 
 async function verifyDisclosures(app) {

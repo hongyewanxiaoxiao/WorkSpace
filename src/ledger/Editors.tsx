@@ -126,7 +126,7 @@ function Amount({
       {label}
       <input
         name={name}
-        type={settings?.finance_private ? 'password' : 'text'}
+        type={settings?.finance_private === false ? 'text' : 'password'}
         inputMode="decimal"
         placeholder="0.00"
         autoComplete="off"
@@ -215,7 +215,7 @@ export function AccountEditor({ account, onClose }: { account?: Account; onClose
       <div className="ledger-fields wide items-start">
         <div>
           <Amount
-            key={credit ? 'debt' : 'asset'}
+            key={account && credit ? 'debt' : 'asset'}
             name="opening"
             label={credit ? '期初欠款（溢缴填负数）' : '期初余额'}
             cents={(account?.opening_cents ?? 0) * (credit ? -1 : 1)}
@@ -320,7 +320,7 @@ export function EntryEditor({ entry, onClose }: { entry?: Entry; onClose: () => 
       <Amount name="amount" label="金额（元）" cents={entry?.amount_cents} />
       <label className="form-field">
         日期
-        <input name="day" type="date" required defaultValue={entry?.day ?? today} />
+        <input name="day" type="date" required min="1000-01-01" max="9999-12-31" defaultValue={entry?.day ?? today} />
       </label>
       <label className="form-field">
         {kind === 'transfer' ? '转出账户' : '资金账户'}

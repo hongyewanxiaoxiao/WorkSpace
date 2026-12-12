@@ -363,6 +363,12 @@ textarea::placeholder {
   gap: 14px;
   margin-top: 14px;
 }
+.task-rows, .dashboard-aside {
+  grid-template-columns: minmax(0, 1fr);
+}
+.legacy-page .bg-pane.rounded-xl {
+  overflow-wrap: anywhere;
+}
 .dashboard-columns .surface {
   padding: 16px 18px;
 }
@@ -647,6 +653,8 @@ textarea::placeholder {
   display: block;
   height: 100%;
   background: var(--accent);
+}
+.day-progress-bar i, .quota-fill {
   transform-origin: left;
   transition: transform 220ms var(--ease-out);
 }

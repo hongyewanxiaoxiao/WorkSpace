@@ -356,10 +356,10 @@ async function run() {
     };
     for (const [name, kind] of Object.entries(sampleKinds)) {
       await app.click('.ledger-toolbar button', '新建账户');
+      await setValue(app, '[role=dialog] [name=opening]', '25.36');
       await app.click('[role=dialog] [data-field=template]');
       await app.click('.picker-item',name);
       await setValue(app, '[role=dialog] [name=accountName]', '验收' + name);
-      await setValue(app, '[role=dialog] [name=opening]', '25.36');
       await app.click('[role=dialog] button[type=submit]');
       await app.wait(
         async (n, k) =>

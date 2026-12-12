@@ -46,6 +46,7 @@ namespace Workbench
         private bool silentOnLogin;
         private bool revealing;
         private bool rendererReady;
+        private bool? lastVisibility;
         private bool allowExit;
         private bool trayEnabled;
         private bool closeToTray;
@@ -287,6 +288,7 @@ namespace Workbench
                         else ShowWorkbench();
                     }
                     rendererReady = true;
+                    lastVisibility = null;
                     maintenanceTimer.Start();
                     SendMaintenance(false);
                     SendVisibility();
@@ -466,7 +468,11 @@ namespace Workbench
 
         private void SendVisibility()
         {
-            if (rendererReady) Send(new { eventName = "visibility", visible = Visible && WindowState != FormWindowState.Minimized });
+            if (!rendererReady) return;
+            bool visible = Visible && WindowState != FormWindowState.Minimized;
+            if (lastVisibility == visible) return;
+            lastVisibility = visible;
+            Send(new { eventName = "visibility", visible });
         }
 
         protected override void OnVisibleChanged(EventArgs e)

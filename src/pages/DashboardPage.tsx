@@ -1,4 +1,4 @@
-import {quotaSummary} from '../lib/quota';
+import { availableQuota } from '../lib/quota';
 import React, { useMemo, useRef, useState } from 'react';
 import { ArrowRight, Bot, CalendarHeart, ClipboardList, NotebookPen, Plus, RotateCcw, Search } from 'lucide-react';
 import { Checkmark } from '../components/common/Checkbox';
@@ -53,7 +53,7 @@ export const DashboardPage: React.FC = () => {
     if (!title) return;
     void runTask('new', async () => {
       await window.electronAPI.tasks.create({ title, status: 'todo', plan_date: formatDateYMD(new Date()) });
-      setTaskTitle('');
+      setTaskTitle(current => current === taskTitle ? '' : current);
       showToast('已添加今日任务');
     });
   };
@@ -172,7 +172,7 @@ export const DashboardPage: React.FC = () => {
               {aiProviders.slice(0, 3).map(provider => (
                 <button type="button" className="summary-row" key={provider.id} onClick={() => void openRecord('ai-console', provider.id)}>
                   <span><strong>{provider.name}</strong><small>{provider.model_name}</small></span>
-                  <span className="day-chip">{quotaSummary(provider.used_5h,provider.limit_5h).remaining} 次可用</span>
+                  <span className="day-chip">{availableQuota(provider)} 次可用</span>
                 </button>
               ))}
             </section>

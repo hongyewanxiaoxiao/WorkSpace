@@ -14,7 +14,8 @@ const root = fs.mkdtempSync(path.join(tempRoot, 'workbench-desktop-'));
 const { sleep, waitFor, connect, evaluate } = require('./desktop-driver');
 
 async function start(data, scale, extra = []) {
-  const flags = [...extra, '--remote-debugging-port=0', '--inspect=0', `--force-device-scale-factor=${scale}`];
+  // A covering window can suspend video and screenshots. Explicit hide/show is still tested.
+  const flags = [...extra, '--disable-features=CalculateNativeWinOcclusion', '--remote-debugging-port=0', '--inspect=0', `--force-device-scale-factor=${scale}`];
   const env = { ...process.env, WORKBENCH_USER_DATA_DIR: data };
   const child = spawn(executable, flags, { cwd: release, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';

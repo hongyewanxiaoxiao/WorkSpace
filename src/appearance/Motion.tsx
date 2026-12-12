@@ -9,6 +9,7 @@ function trackPresses() {
   const light = document.createElement('div'),
     spot = document.createElement('i');
   light.className = 'pointer-sheen';
+  light.hidden = true;
   light.setAttribute('aria-hidden', 'true');
   light.append(spot);
   document.body.append(light);
@@ -17,8 +18,7 @@ function trackPresses() {
     lit: HTMLElement | null = null,
     pressed: HTMLElement | null = null,
     rect: DOMRect | undefined,
-    mx = 0,
-    my = 0;
+    pendingMove: PointerEvent | undefined;
   const control = (target: EventTarget | null) => {
     if (!(target instanceof Element)) return null;
     if (target.matches('input:not([type="radio"],[type="button"],[type="submit"],[type="reset"]),textarea')) return null;
@@ -63,40 +63,40 @@ function trackPresses() {
     aim(el, 0.969);
   };
   const clearLight = () => {
+    pendingMove = undefined;
+    if (!lit) return;
     lit = null;
     light.hidden = true;
   };
-  clearLight();
-  const move = (e: PointerEvent) => {
-    if (e.pointerType !== 'mouse') return;
+  const paintLight = () => {
+    lightFrame = 0;
+    const e = pendingMove;
+    pendingMove = undefined;
+    if (!e) return;
     const el = control(e.target);
-    if (!el) {
-      clearLight();
-      return;
-    }
-    if (el !== lit || !lit.isConnected) {
+    if (!el?.isConnected) return clearLight();
+    if (el !== lit || !rect) {
       lit = el;
       rect = el.getBoundingClientRect();
+      light.style.borderRadius = getComputedStyle(el).borderRadius;
       light.style.width = rect.width + 'px';
       light.style.height = rect.height + 'px';
       light.style.transform = `translate3d(${rect.x}px,${rect.y}px,0)`;
-      light.style.borderRadius = getComputedStyle(el).borderRadius;
       light.hidden = false;
     }
-    mx = e.clientX - rect!.x;
-    my = e.clientY - rect!.y;
-    if (!lightFrame)
-      lightFrame = requestAnimationFrame(() => {
-        lightFrame = 0;
-        spot.style.transform = `translate3d(${mx - 60}px,${my - 40}px,0)`;
-      });
+    spot.style.transform = `translate3d(${e.clientX - rect.x - 60}px,${e.clientY - rect.y - 40}px,0)`;
+  };
+  const move = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse') return;
+    pendingMove = e;
+    if (!lightFrame) lightFrame = requestAnimationFrame(paintLight);
   };
   const down = (e: PointerEvent) => {
     if (e.button === 0) press(control(e.target));
   };
   const out = (e: PointerEvent) => {
     if (pressed && (!(e.relatedTarget instanceof Node) || !pressed.contains(e.relatedTarget))) release();
-    if (lit && (!(e.relatedTarget instanceof Node) || !lit.contains(e.relatedTarget))) clearLight();
+    if (!(e.relatedTarget instanceof Node) || !lit?.contains(e.relatedTarget)) clearLight();
   };
   const keydown = (e: KeyboardEvent) => {
     if (!e.repeat && !e.isComposing && (e.key === ' ' || e.key === 'Enter')) press(control(e.target));
@@ -208,7 +208,7 @@ function trackTabs(reduced: boolean) {
     }
   });
   const register = (el: HTMLElement) => {
-    if (groups.has(el) || el.closest('[inert]')) return;
+    if (groups.has(el) || el.closest('.dialog-leaving')) return;
     const pill = document.createElement('i');
     pill.className = 'glass-indicator';
     pill.setAttribute('aria-hidden', 'true');

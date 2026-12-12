@@ -36,7 +36,7 @@ export function LedgerPage() {
     [category, setCategory] = useState(''),
     [query, setQuery] = useState('');
   const [remove, setRemove] = useState<Entry | null>(null);
-  const hidden = !!settings?.finance_private,
+  const hidden = settings?.finance_private ?? true,
     s = useMemo(() => monthSummary(book, month), [book, month]);
   const startEntry = () => {
     if (book.accounts.some((a) => !a.archived)) setEditor({ kind: 'entry' });
@@ -107,10 +107,12 @@ export function LedgerPage() {
           <label>
             <input
               type="month"
+              min="1000-01"
+              max="9999-12"
               aria-label="账本月份"
               value={month}
               onChange={(e) => {
-                if (e.target.value) setMonth(e.target.value);
+                if (e.target.value && e.target.validity.valid) setMonth(e.target.value);
               }}
             />
           </label>

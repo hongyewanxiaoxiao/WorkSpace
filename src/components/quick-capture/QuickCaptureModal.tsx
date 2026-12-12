@@ -26,9 +26,8 @@ export function QuickCaptureModal() {
     setPending(true);
     try {
       if (type === 'note') {
-        const title = value.split('\n')[0];
-        await window.electronAPI.notes.save({ title: title.length > 25 ? title.slice(0, 25) + '…' : title,
-          content: value, category: '收件箱', tags: ['快速记录'] });
+        const title = value.split('\n', 1)[0].replace(/^(.{25}).+$/u, '$1…');
+        await window.electronAPI.notes.save({ title, content: value, category: '收件箱', tags: ['快速记录'] });
         await refreshNotes();
         showToast('已存入随手记');
       } else {
@@ -58,10 +57,7 @@ export function QuickCaptureModal() {
             saving.current = true;
             setPending(true);
             try {
-              if (await openRecord('ledger', 'new')) {
-                setContent('');
-                setQuickCaptureOpen(false);
-              }
+              if (await openRecord('ledger', 'new')) setQuickCaptureOpen(false);
             } finally {
               saving.current = false;
               setPending(false);
@@ -78,7 +74,8 @@ export function QuickCaptureModal() {
           }} placeholder={type === 'note' ? '写下想法或备忘…' : '今天要做什么？'} />
         <div className="modal-actions">
           <button type="button" className="button" onClick={close} disabled={pending}>取消</button>
-          <button type="submit" className="button primary" disabled={pending || !content.trim()}>{pending ? '保存中…' : '保存'}</button>
+          <button type="submit" className="button primary" title="Ctrl + Enter 保存" aria-keyshortcuts="Control+Enter"
+            disabled={pending || !content.trim()}>{pending ? '保存中…' : '保存'}</button>
         </div>
       </form>
     </Dialog>

@@ -5,13 +5,14 @@ import { useWorkbench } from '../contexts/WorkbenchContext';
 
 export function PrivacyButton() {
   const { settings, refreshSettings, showToast } = useWorkbench();
-  const hidden = !!settings?.finance_private;
+  const hidden = settings?.finance_private ?? true;
   const busy = useRef(false);
   return (
     <button
       className="icon-button"
       type="button"
       aria-pressed={hidden}
+      disabled={!settings}
       aria-label={hidden ? '显示金额' : '隐藏金额'}
       onClick={async () => {
         if (busy.current) return;
@@ -33,7 +34,7 @@ export function PrivacyButton() {
 export function DashboardLedger() {
   const { book, today, settings, setCurrentTab, openRecord } = useWorkbench(),
     s = useMemo(() => monthSummary(book, today.slice(0, 7)), [book, today]),
-    hidden = !!settings?.finance_private;
+    hidden = settings?.finance_private ?? true;
   return (
     <section className="surface dashboard-ledger">
       <div className="section-heading">
@@ -100,7 +101,7 @@ export function Budget({
             <i style={{ transform: 'scaleX(' + Math.min(ratio, 1) + ')' }} />
           </div>
           <p className="muted">
-            {ratio > 1 ? '已超出预算' : ratio >= 0.8 ? '预算已接近上限' : '预算使用中'} ·{' '}
+            {ratio > 1 ? '已超出预算' : ratio === 1 ? '预算已用完' : ratio >= 0.8 ? '预算已接近上限' : '预算使用中'} ·{' '}
             {hidden ? '****' : Math.round(ratio * 100) + '%'}
             {left > 0
               ? ' · 剩余日均 ' + money(Math.floor(Math.max(s.budget - s.expense, 0) / left), hidden)
@@ -119,7 +120,7 @@ function monthBack(month: string, n: number) {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
 }
 export function Insights({ book, month, hidden }: { book: Book; month: string; hidden: boolean }) {
-  const [hint, setHint] = useState<{ label: string; value: number } | null>(null);
+  const [hint, setHint] = useState<{ label: string; value: number; category: boolean } | null>(null);
   const { ranked, total, months, peak } = useMemo(() => {
     const months = Array.from({ length: 6 }, (_, i) => ({ key: monthBack(month, 5 - i), income: 0, expense: 0 }));
     const periods = new Map(months.map(item => [item.key, item]));
@@ -137,10 +138,10 @@ export function Insights({ book, month, hidden }: { book: Book; month: string; h
   const assets = useMemo(() => book.accounts.filter(a => a.included)
     .sort((a, b) => Math.abs(b.balance_cents) - Math.abs(a.balance_cents)), [book.accounts]);
   const maximum = Math.max(1, Math.abs(assets[0]?.balance_cents ?? 0));
-  const events = (label: string, value: number) => ({
-    onMouseEnter: () => setHint({ label, value }),
+  const events = (label: string, value: number, category = false) => ({
+    onMouseEnter: () => setHint({ label, value, category }),
     onMouseLeave: () => setHint(null),
-    onFocus: () => setHint({ label, value }),
+    onFocus: () => setHint({ label, value, category }),
     onBlur: () => setHint(null),
   });
   let offset = 0;
@@ -165,13 +166,13 @@ export function Insights({ book, month, hidden }: { book: Book; month: string; h
                     r="44"
                     fill="none"
                     stroke={tones[i % tones.length]}
-                    strokeWidth={hint?.label === name ? '15.5' : '13'}
-                    opacity={hint && hint.label !== name && ranked.some(([k]) => k === hint.label) ? 0.45 : 1}
+                    strokeWidth={hint?.category && hint.label === name ? '15.5' : '13'}
+                    opacity={hint?.category && hint.label !== name ? 0.45 : 1}
                     pathLength="100"
                     transform="rotate(-90 60 60)"
                     strokeDasharray={portion + ' ' + (100 - portion)}
                     strokeDashoffset={-start}
-                    {...events(name, n)}
+                    {...events(name, n, true)}
                   />
                 );
               })}
@@ -181,7 +182,7 @@ export function Insights({ book, month, hidden }: { book: Book; month: string; h
             </svg>
             <div className="chart-key">
               {ranked.map(([name, n], i) => (
-                <div key={name} tabIndex={0} {...events(name, n)}>
+                <div key={name} tabIndex={0} {...events(name, n, true)}>
                   <i style={{ background: tones[i % tones.length] }} />
                   <span>{name}</span>
                   <b>{hidden ? '****' : Math.round((n / total) * 100) + '%'}</b>

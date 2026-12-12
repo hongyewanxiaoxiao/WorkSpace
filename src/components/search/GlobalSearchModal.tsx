@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, CalendarHeart, ClipboardList, NotebookPen, Search, Wallet, Receipt, X } from 'lucide-react';
 import { GlobalSearchResult } from '../../types';
 import { useWorkbench } from '../../contexts/WorkbenchContext';
@@ -23,6 +23,7 @@ export function GlobalSearchModal() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -57,7 +58,7 @@ export function GlobalSearchModal() {
 
   if (!searchOpen) return null;
 
-  const matches = results.filter(item => filter === 'all' || item.type === filter);
+  const matches = filter === 'all' ? results : results.filter(item => item.type === filter);
   const go = async (item: GlobalSearchResult) => {
     if (await openRecord(item.targetPage, item.id)) closeSearch();
   };
@@ -66,8 +67,10 @@ export function GlobalSearchModal() {
     <Dialog title="搜索工作台" onClose={closeSearch} className="search-dialog">
       <div className="palette-input">
         <Search size={22} />
-        <input data-initial-focus aria-label="搜索本地记录" value={query}
-          placeholder="搜索任务、笔记、纪念日、服务商或账本"
+        <input ref={input} data-initial-focus aria-label="搜索本地记录" value={query}
+          role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0}
+          aria-controls="search-matches" aria-activedescendant={matches[selected] ? `match-${selected}` : undefined}
+          autoComplete="off" placeholder="搜索任务、笔记、纪念日、服务商或账本…"
           onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || matches.length === 0) return;
@@ -88,20 +91,21 @@ export function GlobalSearchModal() {
       <div className="palette-filters tab-bar">
         {(['all', ...Object.keys(resultTypes)] as SearchFilter[]).map(key => (
           <button type="button" key={key} aria-pressed={filter === key}
-            onClick={() => { setFilter(key); setSelected(0); }}>{key === 'all' ? '全部' : resultTypes[key].label}</button>
+            onClick={() => {
+              setFilter(key);
+              setSelected(0);
+              input.current?.focus();
+              document.getElementById('search-matches')?.scrollTo(0, 0);
+            }}>{key === 'all' ? '全部' : resultTypes[key].label}</button>
         ))}
       </div>
-      <div className="palette-results" aria-busy={loading}>
-        {loading && <p className="panel-empty" role="status">正在搜索…</p>}
-        {error && <div className="panel-empty">{error} <button type="button" className="button small" onClick={() => setRetry(value => value + 1)}>重试</button></div>}
-        {!error && !loading && matches.length === 0 && (
-          <p className="panel-empty">{query.trim() ? '未找到匹配记录' : '输入关键词开始搜索'}</p>
-        )}
+      <div className="palette-results" id="search-matches" role="listbox" aria-label="搜索结果" hidden={!matches.length}>
         {matches.map((item, index) => {
           const Icon = resultTypes[item.type].icon;
           return (
             <button key={`${item.type}-${item.id}`} id={`match-${index}`} type="button" className="search-result"
-              data-highlight={index === selected} onMouseEnter={() => setSelected(index)} onClick={() => void go(item)}>
+              role="option" tabIndex={-1} aria-selected={index === selected}
+              onMouseMove={index === selected ? undefined : () => setSelected(index)} onClick={() => void go(item)}>
               <span className="result-icon"><Icon size={18} /></span>
               <span className="result-text"><strong>{item.title}</strong><small>{item.subtitle}</small></span>
               <ArrowUpRight size={16} />
@@ -109,6 +113,11 @@ export function GlobalSearchModal() {
           );
         })}
       </div>
+      {!matches.length && <div className="palette-results">
+        {error
+          ? <div className="panel-empty" role="alert">{error} <button type="button" className="button small" onClick={() => setRetry(value => value + 1)}>重试</button></div>
+          : <p className="panel-empty" role="status">{loading ? '正在搜索…' : query.trim() ? '未找到匹配记录' : '输入关键词开始搜索'}</p>}
+      </div>}
     </Dialog>
   );
 }

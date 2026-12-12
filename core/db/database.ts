@@ -1,7 +1,9 @@
 import initSqlJs, { Database as SqlJsDatabase, SqlJsStatic } from 'sql.js';
 import { DEMO_CLEANUP_STATEMENTS, MIGRATIONS } from './schema';
-import { mediaName, readWallpaperCrop } from '../appearance';
+import { checkAppearance, mediaName, readWallpaperCrop } from '../appearance';
 import { formatDateYMD } from '../lib/lunar';
+import { validateLedgerBackup } from '../ledger';
+import { checkQuotaInput } from '../ai-providers';
 import { checkRecordList, type RecordList } from '../recordLists';
 
 type Statement = [sql: string, params?: any[]];
@@ -75,25 +77,32 @@ function validateDatabase(db: SqlJsDatabase, sqlite: SqlJsStatic): Set<number> {
 }
 
 function validateRestoredRecords(db: SqlJsDatabase) {
-  const [wallpaper, crop] = db.exec("SELECT wallpaper, wallpaper_crop FROM app_settings WHERE id='settings'")[0]?.values[0] ?? [];
-  if (crop && (!mediaName.test(String(wallpaper)) || !readWallpaperCrop(String(crop))))
+  function* records(sql: string) {
+    const statement = db.prepare(sql);
+    try { while (statement.step()) yield statement.get(); }
+    finally { statement.free(); }
+  }
+
+  const row = db.exec("SELECT * FROM app_settings WHERE id='settings'")[0];
+  if (!row || !db.exec("SELECT 1 FROM user_profile WHERE id='current_user'").length)
+    throw new Error('备份缺少工作台设置或个人资料');
+  const settings = Object.fromEntries(row.columns.map((key, i) => [key, row.values[0][i]]));
+  const wallpaper = String(settings.wallpaper), crop = readWallpaperCrop(String(settings.wallpaper_crop));
+  if (settings.wallpaper_crop && (!mediaName.test(wallpaper) || !crop))
     throw new Error('备份含无效的壁纸裁切设置');
+  checkAppearance({ ...settings, wallpaper_crop: crop });
   const collections: Record<string, RecordList[]> = {
     tasks: ['tags', 'subtasks'], notes: ['tags'], user_profile: ['links', 'custom_fields'],
     family_members: ['remind_days'], app_settings: ['notify_lead_days'],
   };
   for (const [table, fields] of Object.entries(collections)) {
-    const rows = db.prepare(`SELECT id,${fields.join(',')} FROM ${table}`);
-    try {
-      while (rows.step()) {
-        const [id, ...values] = rows.get();
-        values.forEach((raw, i) => {
-          if (raw == null || raw === '') return;
-          try { checkRecordList(fields[i], JSON.parse(String(raw))); }
-          catch { throw new Error(`备份中 ${table} 的 ${id} 含无效 ${fields[i]} 列表`); }
-        });
-      }
-    } finally { rows.free(); }
+    for (const [id, ...values] of records(`SELECT id,${fields.join(',')} FROM ${table}`)) {
+      values.forEach((raw, i) => {
+        if (raw == null || raw === '') return;
+        try { checkRecordList(fields[i], JSON.parse(String(raw))); }
+        catch { throw new Error(`备份中 ${table} 的 ${id} 含无效 ${fields[i]} 列表`); }
+      });
+    }
   }
   if (db.exec(`SELECT id FROM family_members WHERE calendar_type IS NULL OR calendar_type NOT IN ('solar','lunar')
     OR typeof(month)!='integer' OR typeof(day)!='integer'
@@ -102,6 +111,11 @@ function validateRestoredRecords(db: SqlJsDatabase) {
     OR (calendar_type='solar' AND ((month IN (4,6,9,11) AND day>30) OR (month=2 AND day>29)))
     OR (birth_year IS NOT NULL AND (typeof(birth_year)!='integer' OR birth_year NOT BETWEEN 1 AND 9999))
     LIMIT 1`).length) throw new Error('备份含无效的生日或纪念日日期');
+  const quota = ['limit_5h','limit_weekly','used_5h','used_weekly','window_5h_hours','reset_weekly_day'];
+  for (const values of records(`SELECT ${quota.join(',')} FROM ai_providers`))
+    checkQuotaInput(Object.fromEntries(quota.map((key, i) => [key, values[i]])));
+  validateLedgerBackup(records);
+  return mediaName.test(wallpaper) ? wallpaper : null;
 }
 
 export class DatabaseManager {
@@ -248,8 +262,16 @@ export class DatabaseManager {
     if (!this.db) throw new Error('数据库未初始化');
     const statement = this.db.prepare(sql, params);
     try {
+      if (!statement.step()) return [];
+      // Read column names once across the WASM boundary and reuse the row shape.
+      const columns = statement.getColumnNames();
+      const row: Record<string, unknown> = Object.fromEntries(columns.map(name => [name, null]));
       const rows: T[] = [];
-      while (statement.step()) rows.push(statement.getAsObject() as T);
+      do {
+        const values = statement.get();
+        for (let i = 0; i < columns.length; i++) row[columns[i]] = values[i];
+        rows.push({ ...row } as T);
+      } while (statement.step());
       return rows;
     } finally {
       statement.free();
@@ -318,12 +340,12 @@ export class DatabaseManager {
     );
     if (!settings?.auto_backup || !this.db || !this.persisted) return false;
 
+    checkAppearance(settings);
     const today = formatDateYMD(now);
     const name = `workbench_auto_backup_${today}.db`;
     const lastBackup = settings.last_backup_at ? new Date(settings.last_backup_at) : null;
     const modified = this.storage.backupModified(name);
-    const retention = Math.max(1, Number(settings.backup_retention_days) || 7);
-    const cutoff = formatDateYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - retention + 1));
+    const cutoff = formatDateYMD(new Date(now.getFullYear(), now.getMonth(), now.getDate() - settings.backup_retention_days + 1));
     if (!modified) this.storage.writeBackup(name, this.persisted!);
     if (this.prunedCutoff !== cutoff) {
       this.storage.pruneAutoBackups(cutoff);
@@ -367,15 +389,9 @@ export class DatabaseManager {
       candidate = new this.sqlite.Database(bundle ? bundle.bytes : this.storage.readImport(selection));
       const versions = validateDatabase(candidate, this.sqlite);
       this.runMigrations(candidate, versions);
-      validateRestoredRecords(candidate);
-      if (!candidate.exec("SELECT id FROM app_settings WHERE id = 'settings';").length ||
-          !candidate.exec("SELECT id FROM user_profile WHERE id = 'current_user';").length) {
-        throw new Error('备份缺少工作台设置或个人资料');
-      }
-
+      const wallpaper = validateRestoredRecords(candidate);
       if (bundle) {
-        const wallpaper = String(candidate.exec("SELECT wallpaper FROM app_settings WHERE id='settings'")[0].values[0][0]);
-        if ((mediaName.test(wallpaper) ? wallpaper : null) !== bundle.media) throw new Error('备份数据库与壁纸清单不一致');
+        if (wallpaper !== bundle.media) throw new Error('备份数据库与壁纸清单不一致');
         const name = this.storage.installFull();
         if (name && name !== wallpaper) candidate.run("UPDATE app_settings SET wallpaper=? WHERE id='settings'",[name]);
       }

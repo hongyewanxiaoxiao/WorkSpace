@@ -383,6 +383,9 @@ async function runTests() {
   const prune=dbManager.storage.pruneAutoBackups.bind(dbManager.storage);
   const oldAuto=path.join(mockUserData,'backups','workbench_auto_backup_2026-11-18.db');
   fs.copyFileSync(backupFile,oldAuto);
+  dbManager.run("UPDATE app_settings SET backup_retention_days=-1 WHERE id='settings'");
+  assert.throws(()=>dbManager.checkDailyAutoBackup(afterMidnight),/备份保留天数/);
+  assert(fs.existsSync(oldAuto));
   dbManager.run("UPDATE app_settings SET backup_retention_days=1 WHERE id='settings'");
   dbManager.storage.pruneAutoBackups=()=>{throw Error('backup folder busy');};
   assert.throws(()=>dbManager.checkDailyAutoBackup(afterMidnight),/backup folder busy/);

@@ -26,11 +26,12 @@ const daysLabel = (days: number) => days < 0 ? `已过 ${-days} 天` : days ? `�
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export const FamilyPage: React.FC = () => {
-  const { settings, familyMembers, refreshFamily, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
+  const { settings, familyMembers, refreshFamily, showToast, recordTarget, consumeRecordTarget, today } = useWorkbench();
 
   // Filter
   const [filterType, setFilterType] = useState<'all' | 'upcoming' | 'lunar' | 'solar' | 'birthday' | 'anniversary'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
@@ -48,12 +49,13 @@ export const FamilyPage: React.FC = () => {
   const [formDay, setFormDay] = useState(15);
   const maxDay = formCalendarType === 'lunar' ? 30 : new Date(2000, formMonth, 0).getDate();
   const day = Math.min(formDay, maxDay);
-  const [formBirthYear, setFormBirthYear] = useState<string>(''); // string for easy empty check
+  const [formBirthYear, setFormBirthYear] = useState('');
+  const birthYear = formBirthYear ? Number(formBirthYear) : null;
   const [formIsLeapMonth, setFormIsLeapMonth] = useState(0);
   const [formRepeatYearly, setFormRepeatYearly] = useState(1);
   const [inheritReminders, setInheritReminders] = useState(true);
   const defaultDays = settings?.notify_lead_days ?? [7,3,1,0];
-  const [formRemindDays, setFormRemindDays] = useState<number[]>([7, 1, 0]);
+  const [formRemindDays, setFormRemindDays] = useState<number[]>([]);
   const [formNotes, setFormNotes] = useState('');
   // A historical one-time record can carry its occurrence year in created_at without a known birth year.
   const legacyYear = useMemo(() => editingItem?.repeat_yearly === 0 && !editingItem.birth_year
@@ -78,17 +80,10 @@ export const FamilyPage: React.FC = () => {
   const filteredList = useMemo(() => {
     const term = searchQuery.trim().toLowerCase();
     return familyMembers.filter((item) => {
-      if (filterType === 'upcoming') {
-        if (!upcoming(item)) return false;
-      } else if (filterType === 'lunar') {
-        if (item.calendar_type !== 'lunar') return false;
-      } else if (filterType === 'solar') {
-        if (item.calendar_type !== 'solar') return false;
-      } else if (filterType === 'birthday') {
-        if (item.is_anniversary) return false;
-      } else if (filterType === 'anniversary') {
-        if (!item.is_anniversary) return false;
-      }
+      if (filterType === 'upcoming' && !upcoming(item)) return false;
+      if ((filterType === 'lunar' || filterType === 'solar') && item.calendar_type !== filterType) return false;
+      if (filterType === 'birthday' && item.is_anniversary) return false;
+      if (filterType === 'anniversary' && !item.is_anniversary) return false;
 
       if (term) {
         const matchName = item.name.toLowerCase().includes(term);
@@ -154,23 +149,23 @@ export const FamilyPage: React.FC = () => {
 
   // Live conversion preview calculation
   const livePreview = useMemo(() => {
-    if (!modalOpen || (!formRepeatYearly && !formBirthYear && !legacyYear)) return null;
+    if (!modalOpen || (!formRepeatYearly && !birthYear && !legacyYear)) return null;
+    if (birthYear !== null && (!Number.isInteger(birthYear) || birthYear < 1900 || birthYear > 2099)) return null;
     try {
-      const bYear = formBirthYear.trim() ? parseInt(formBirthYear.trim(), 10) : null;
       return previewConversion({
         calendar_type: formCalendarType,
         month: formMonth,
         day,
         is_anniversary: formIsAnniversary,
         created_at: editingItem?.created_at,
-        birth_year: bYear,
+        birth_year: birthYear,
         is_leap_month: formIsLeapMonth,
         repeat_yearly: formRepeatYearly,
       });
     } catch {
       return null;
     }
-  }, [modalOpen, formCalendarType, formMonth, day, formBirthYear, formIsLeapMonth, formRepeatYearly, formIsAnniversary, editingItem, legacyYear]);
+  }, [modalOpen, formCalendarType, formMonth, day, birthYear, formIsLeapMonth, formRepeatYearly, formIsAnniversary, editingItem, legacyYear, today]);
 
   // Save Item
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -181,15 +176,12 @@ export const FamilyPage: React.FC = () => {
       return;
     }
 
-    const parsedYear = formBirthYear.trim() ? parseInt(formBirthYear.trim(), 10) : null;
-    const birthYear = parsedYear !== null && Number.isInteger(parsedYear) ? parsedYear : null;
-
     const payload = {
       name: formName.trim(),
       relationship: formRelationship.trim() || '家人',
       is_anniversary: formIsAnniversary,
       calendar_type: formCalendarType,
-      month: Number(formMonth),
+      month: formMonth,
       day,
       birth_year: birthYear,
       is_leap_month: formCalendarType === 'lunar' ? formIsLeapMonth : 0,
@@ -272,9 +264,7 @@ export const FamilyPage: React.FC = () => {
               <span>{tab.label}</span>
               <span
                 className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${
-                  tab.highlight && tab.count > 0
-                    ? 'bg-danger-soft text-danger-ink'
-                    : filterType === tab.id
+                  (tab.highlight && tab.count > 0) || filterType === tab.id
                     ? 'bg-danger-soft text-danger-ink'
                     : 'bg-wash text-secondary'
                 }`}
@@ -290,15 +280,17 @@ export const FamilyPage: React.FC = () => {
           <Search className="w-3.5 h-3.5 text-secondary absolute left-3 top-2.5 pointer-events-none" />
           <input
             type="text"
+            ref={searchInput}
+            aria-label="搜索家人或纪念日"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索姓名、农历、生肖、礼物..."
+            placeholder="搜索姓名、农历、生肖、礼物…"
             className="w-full bg-wash border border-stroke rounded-lg pl-8 pr-7 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-danger-line"
           />
           {searchQuery && (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
+              onClick={() => { setSearchQuery(''); searchInput.current?.focus(); }}
               aria-label="清除纪念日搜索"
               className="absolute right-2 top-2 text-secondary hover:text-ink transition-colors"
             >
@@ -312,13 +304,14 @@ export const FamilyPage: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredList.length === 0 ? (
           <div className="col-span-full">
-            <EmptyState
+            {familyMembers.length ? <EmptyState icon={Heart} title="没有匹配的家人或纪念日"
+              actionText="清除筛选" onAction={() => { setFilterType('all'); setSearchQuery(''); }} /> : <EmptyState
               icon={Heart}
-              title="暂无匹配记录"
-              description="还没有录入符合条件的家人或纪念日，点击上方“添加家人或纪念日”记录重要日子吧！"
-              actionText="添加家人或纪念日"
+              title="还没有生日或纪念日"
+              description="选择公历或农历，设置提前提醒。"
+              actionText="新增家人或纪念日"
               onAction={handleOpenCreate}
-            />
+            />}
           </div>
         ) : (
           filteredList.map((item) => {
@@ -339,13 +332,13 @@ export const FamilyPage: React.FC = () => {
               >
                 <div>
                   {/* Top line */}
-                  <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <div className="w-10 h-10 rounded-full bg-danger-soft text-danger-ink flex items-center justify-center font-bold text-base shrink-0 shadow-inner">
                         {item.is_anniversary ? '💍' : '🎂'}
                       </div>
                       <div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="text-sm font-bold text-ink">{item.name}</h3>
                           <span className="text-xs px-1.5 py-0.5 rounded bg-wash text-secondary font-medium">
                             {item.relationship}
@@ -378,7 +371,7 @@ export const FamilyPage: React.FC = () => {
                       <span
                         className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold ${
                           isToday
-                            ? 'bg-danger-solid text-onsolid animate-pulse shadow-sm'
+                            ? 'bg-danger-solid text-onsolid shadow-sm'
                             : isUrgent
                             ? 'bg-warning-soft text-warning-ink border border-warning-line'
                             : 'bg-wash text-ink'
@@ -460,13 +453,14 @@ export const FamilyPage: React.FC = () => {
                 <div className="mt-3 pt-2.5 border-t border-rule flex items-center justify-between text-xs text-secondary">
                   <div className="flex items-center gap-1">
                     <Bell className="w-3.5 h-3.5 text-secondary" />
-                    <span>{(item.remind_days ?? defaultDays).length ? '提前 '+(item.remind_days ?? defaultDays).join(' / ')+' 天' : '关闭提醒'}</span>
+                    <span>{(item.remind_days ?? defaultDays).map(day => day ? `提前 ${day} 天` : '当天').join('、') || '关闭提醒'}</span>
                   </div>
 
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       title="编辑"
+                      aria-label={`编辑 ${item.name}`}
                       onClick={() => handleOpenEdit(item)}
                       className="p-1.5 hover:text-action-ink hover:bg-action-soft rounded-lg transition-colors"
                     >
@@ -475,6 +469,7 @@ export const FamilyPage: React.FC = () => {
                     <button
                       type="button"
                       title="删除"
+                      aria-label={`删除 ${item.name}`}
                       onClick={() => setConfirmDeleteId(item.id)}
                       className="p-1.5 hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                     >
@@ -659,12 +654,12 @@ export const FamilyPage: React.FC = () => {
                       className="rounded text-warning-ink focus:ring-warning-line"
                     />
                     <label htmlFor="leapMonthCheck" className="text-xs text-ink cursor-pointer select-none">
-                      是农历闰月生日 (如遇非闰年自动顺延)
+                      农历闰月（当年无此闰月时按同名普通月提醒）
                     </label>
                   </div>
                 ) : (
                   <div key="solar" className="state-enter text-xs text-secondary">
-                    * 遇到平年2月29日生日，自动按2月28日平滑提醒
+                    2 月 29 日在平年按 2 月 28 日提醒
                   </div>
                 )}
 
@@ -705,7 +700,7 @@ export const FamilyPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between pt-0.5">
-                    <span className="text-secondary">下一次庆祝公历：</span>
+                    <span className="text-secondary">{formRepeatYearly ? '下一次庆祝' : '活动日期'}</span>
                     <span className="font-semibold text-action-ink">{livePreview.solar_desc}</span>
                   </div>
 
@@ -746,28 +741,22 @@ export const FamilyPage: React.FC = () => {
                   提前提醒
                 </label>
                 <label className="setting-row"><span>跟随默认提醒</span><input type="checkbox" role="switch" checked={inheritReminders}
-                  onChange={e=>{setInheritReminders(e.target.checked);if(!e.target.checked)setFormRemindDays(defaultDays);}}/></label>
+                  onChange={e => setInheritReminders(e.target.checked)} /></label>
                 <div className="flex items-center gap-2 flex-wrap">
-                  {[
-                    { days: 14, label: '提前 14 天' },
-                    { days: 7, label: '提前 7 天' },
-                    { days: 3, label: '提前 3 天' },
-                    { days: 1, label: '提前 1 天' },
-                    { days: 0, label: '当天提醒' },
-                  ].map((lead) => {
-                    const checked = (inheritReminders ? defaultDays : formRemindDays).includes(lead.days);
+                  {[...new Set([14, 7, 3, 1, 0, ...defaultDays, ...(editingItem?.remind_days ?? [])])].sort((a, b) => b - a).map(days => {
+                    const checked = (inheritReminders ? defaultDays : formRemindDays).includes(days);
                     return (
                       <button
                         type="button"
-                        key={lead.days} disabled={inheritReminders} aria-pressed={checked}
-                        onClick={() => handleToggleRemindDay(lead.days)}
+                        key={days} disabled={inheritReminders} aria-pressed={checked}
+                        onClick={() => handleToggleRemindDay(days)}
                         className={`px-3 py-1 text-xs rounded-lg border transition-colors ${
                           checked
                             ? 'bg-danger-soft text-danger-ink border-danger-line font-semibold'
                             : 'bg-wash text-secondary border-stroke hover:bg-raised'
                         }`}
                       >
-                        {lead.label}
+                        {days ? `提前 ${days} 天` : '当天提醒'}
                       </button>
                     );
                   })}
@@ -783,7 +772,7 @@ export const FamilyPage: React.FC = () => {
                   rows={2}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="例如：喜欢品茶或阅读；计划赠送羊绒开衫或预订特定餐厅..."
+                  placeholder="例如喜欢品茶，想在生日时收到一套茶具…"
                   className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none resize-none"
                 />
               </div>
@@ -801,7 +790,7 @@ export const FamilyPage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="button danger"
+                  className="button primary"
                 >
                   {saving ? '保存中…' : '保存记录'}
                 </button>

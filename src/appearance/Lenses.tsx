@@ -118,7 +118,7 @@ function attachFallback(registry: SVGDefsElement) {
   };
   const resize = new ResizeObserver((entries) => entries.forEach((e) => mark(e.target as HTMLElement)));
   function add(el: HTMLElement) {
-    if (active.has(el) || el.closest('[inert]')) return;
+    if (active.has(el) || el.closest('.dialog-leaving')) return;
     const filter = document.createElementNS(ns, 'filter');
     filter.id = 'workbench-lens-' + ++uid;
     for (const [k, v] of Object.entries({

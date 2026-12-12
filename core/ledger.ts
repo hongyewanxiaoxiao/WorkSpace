@@ -1,4 +1,5 @@
 import type { DatabaseManager } from './db/database';
+import { isDateYMD } from './lib/lunar';
 import {
   accountColors,
   accountIcons,
@@ -16,13 +17,38 @@ function text(value: unknown, limit: number, needed = false): string {
     throw new Error('请检查名称或文字长度');
   return value.trim();
 }
-function cents(value: number, minimum: number) {
-  if (!Number.isSafeInteger(value) || value < minimum || value > maxCents) throw new Error('金额无效或超限');
+function cents(value: unknown, minimum: number) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maxCents)
+    throw new Error('金额无效或超限');
   return value === 0 ? 0 : value;
 }
-function validMonth(value: string) {
-  return typeof value === 'string' && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value);
+function checkMonth(value: unknown) {
+  if (typeof value !== 'string' || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(value)) throw new Error('预算月份无效');
 }
+function checkDay(day: unknown) {
+  if (!isDateYMD(day) || day[0] === '0') throw new Error('请输入有效的账单日期');
+}
+function checkTotal(total: number) {
+  if (!Number.isSafeInteger(total)) throw new Error('账本金额合计超出精确计算范围');
+}
+
+export function validateLedgerBackup(records: (sql: string) => Iterable<unknown[]>) {
+  let total = 0;
+  for (const [opening, limit] of records('SELECT opening_cents,limit_cents FROM finance_accounts')) {
+    total += Math.abs(cents(opening, -maxCents));
+    cents(limit, 0);
+  }
+  for (const [amount, day] of records('SELECT amount_cents,day FROM finance_transactions')) {
+    total += cents(amount, 1);
+    checkDay(day);
+  }
+  for (const [month, budget] of records('SELECT month,amount_cents FROM finance_budgets')) {
+    checkMonth(month);
+    cents(budget, 1);
+  }
+  checkTotal(total);
+}
+
 export function registerLedger(db: DatabaseManager, handle: Register) {
   const existing = (table: 'finance_accounts' | 'finance_transactions', id: string) => {
     const row = db.query(`SELECT * FROM ${table} WHERE id=?`, [id])[0];
@@ -43,10 +69,10 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
       budgets: db.query('SELECT * FROM finance_budgets ORDER BY month'),
     })
   );
-  function checkTotal(extra: number) {
+  function checkChange(extra: number) {
     const [row] = db.query(`SELECT (SELECT COALESCE(SUM(ABS(opening_cents)),0) FROM finance_accounts)
       + (SELECT COALESCE(SUM(amount_cents),0) FROM finance_transactions) AS total`);
-    if (!Number.isSafeInteger(row.total + extra)) throw new Error('账本金额合计超出精确计算范围');
+    checkTotal(row.total + extra);
   }
   handle('ledger:account', async (id: string | null, a: AccountInput) => {
     if (!a || typeof a !== 'object') throw new Error('账户信息无效');
@@ -61,7 +87,7 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     if (typeof a.last_four !== 'string' || !/^(?:\d{4})?$/.test(a.last_four) || ![0, 1].includes(a.included) || ![0, 1].includes(a.archived))
       throw new Error('账户标记或卡号后四位无效');
     const opening = cents(a.opening_cents, -maxCents);
-    checkTotal(Math.abs(opening) - Math.abs(previous?.opening_cents ?? 0));
+    checkChange(Math.abs(opening) - Math.abs(previous?.opening_cents ?? 0));
     const key = id ?? crypto.randomUUID();
     db.run(
       `INSERT INTO finance_accounts(id,name,kind,icon,color,opening_cents,limit_cents,included,archived,last_four,note)
@@ -90,14 +116,7 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     const prior = id === null ? null : existing('finance_transactions', id);
     if (!['income', 'expense', 'transfer'].includes(item.kind)) throw new Error('账单类型无效');
     const day = text(item.day, 10, true);
-    const date = new Date(day + 'T12:00:00Z');
-    if (
-      day.length !== 10 ||
-      !validMonth(day.slice(0, 7)) ||
-      !Number.isFinite(+date) ||
-      date.toISOString().slice(0, 10) !== day
-    )
-      throw new Error('请输入有效的账单日期');
+    checkDay(day);
     const transfer = item.kind === 'transfer';
     if (transfer && (!item.to_account_id || item.to_account_id === item.account_id))
       throw new Error('转入与转出须为不同账户');
@@ -110,7 +129,7 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     }
     const category = transfer ? '' : text(item.category, 40, true);
     const amount = cents(item.amount_cents, 1);
-    checkTotal(amount - (prior?.amount_cents ?? 0));
+    checkChange(amount - (prior?.amount_cents ?? 0));
     const key = id ?? crypto.randomUUID();
     db.runBatch([
       ...(category
@@ -146,7 +165,7 @@ export function registerLedger(db: DatabaseManager, handle: Register) {
     return ok;
   });
   handle('ledger:budget', async (month: string, amount: number) => {
-    if (!validMonth(month)) throw new Error('预算月份无效');
+    checkMonth(month);
     if (cents(amount, 0) === 0) db.run('DELETE FROM finance_budgets WHERE month=?', [month]);
     else
       db.run(

@@ -36,6 +36,12 @@ export function formatDateYMD(d: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+export function isDateYMD(day: unknown): day is string {
+  if (typeof day !== 'string' || day.length !== 10 || day.startsWith('0000')) return false;
+  const date = new Date(day + 'T12:00:00Z');
+  return Number.isFinite(+date) && date.toISOString().slice(0, 10) === day;
+}
+
 export function getDiffDays(today: Date, target: Date): number {
   const t1 = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
   const t2 = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());

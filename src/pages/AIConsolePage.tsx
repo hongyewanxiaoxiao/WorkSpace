@@ -1,5 +1,5 @@
 import { useClock } from '../lib/useClock';
-import {quotaSummary} from '../lib/quota';
+import { availableQuota, quotaSummary } from '../lib/quota';
 import { Picker } from '../components/common/Picker';
 import { Checkbox } from '../components/common/Checkbox';
 import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
@@ -107,7 +107,6 @@ function Countdown({ until, weekly = false }: { until: string; weekly?: boolean 
   return <>{[hours, Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0')).join(':')}</>;
 }
 
-const hasExhaustedQuota = (item: AIProvider) => item.used_5h >= item.limit_5h || item.used_weekly >= item.limit_weekly;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 export const AIConsolePage: React.FC = () => {
   const { aiProviders, refreshAIProviders, showToast, recordTarget, consumeRecordTarget } = useWorkbench();
@@ -115,6 +114,7 @@ export const AIConsolePage: React.FC = () => {
   // Filter & Search
   const [activeTab, setActiveTab] = useState<'all' | 'active' | 'exhausted'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   // Modals
   const [modalOpen, setModalOpen] = useState(false);
@@ -148,7 +148,7 @@ export const AIConsolePage: React.FC = () => {
       const is5hActive = !!item.reset_5h_at;
 
       if (activeTab === 'active' && !is5hActive) return false;
-      if (activeTab === 'exhausted' && !hasExhaustedQuota(item)) return false;
+      if (activeTab === 'exhausted' && availableQuota(item)) return false;
 
       if (term) {
         const matchName = item.name.toLowerCase().includes(term);
@@ -164,39 +164,13 @@ export const AIConsolePage: React.FC = () => {
   // Open Create Modal
   const handleOpenCreate = (preset?: (typeof PRESET_TEMPLATES)[number]) => {
     setEditingItem(null);
-    if (preset) {
-      setFormName(preset.name);
-      setFormProviderType(preset.type);
-      setFormIcon('');
-      setFormColor(preset.color);
-      setFormWebsiteUrl(preset.website_url);
-      setFormModelName(preset.model_name);
-      setFormWindowHours(preset.window_5h_hours);
-      setFormLimit5h(preset.limit_5h);
-      setFormUsed5h(0);
-      setFormStartCountdownNow(false);
-      setFormLimitWeekly(preset.limit_weekly);
-      setFormUsedWeekly(0);
-      setFormResetWeeklyDay(1);
-      setFormNotes('');
-      setFormIsPinned(1);
-    } else {
-      setFormName('');
-      setFormProviderType('custom');
-      setFormIcon('🤖');
-      setFormColor('blue');
-      setFormWebsiteUrl('');
-      setFormModelName('');
-      setFormWindowHours(5);
-      setFormLimit5h(40);
-      setFormUsed5h(0);
-      setFormStartCountdownNow(false);
-      setFormLimitWeekly(250);
-      setFormUsedWeekly(0);
-      setFormResetWeeklyDay(1);
-      setFormNotes('');
-      setFormIsPinned(0);
-    }
+    handleApplyPreset(preset);
+    setFormUsed5h(0);
+    setFormStartCountdownNow(false);
+    setFormUsedWeekly(0);
+    setFormResetWeeklyDay(1);
+    setFormNotes('');
+    setFormIsPinned(preset ? 1 : 0);
     setModalOpen(true);
   };
 
@@ -235,16 +209,16 @@ export const AIConsolePage: React.FC = () => {
   }, [recordTarget, aiProviders, consumeRecordTarget, showToast]);
 
   // Apply Preset into current modal
-  const handleApplyPreset = (preset: (typeof PRESET_TEMPLATES)[number]) => {
-    setFormName(preset.name);
-    setFormProviderType(preset.type);
-    setFormIcon('');
-    setFormColor(preset.color);
-    setFormWebsiteUrl(preset.website_url);
-    setFormModelName(preset.model_name);
-    setFormWindowHours(preset.window_5h_hours);
-    setFormLimit5h(preset.limit_5h);
-    setFormLimitWeekly(preset.limit_weekly);
+  const handleApplyPreset = (preset?: (typeof PRESET_TEMPLATES)[number]) => {
+    setFormName(preset?.name ?? '');
+    setFormProviderType(preset?.type ?? 'custom');
+    setFormIcon(preset ? '' : '🤖');
+    setFormColor(preset?.color ?? 'blue');
+    setFormWebsiteUrl(preset?.website_url ?? '');
+    setFormModelName(preset?.model_name ?? '');
+    setFormWindowHours(preset?.window_5h_hours ?? 5);
+    setFormLimit5h(preset?.limit_5h ?? 40);
+    setFormLimitWeekly(preset?.limit_weekly ?? 250);
   };
 
   // Save Item
@@ -341,7 +315,7 @@ export const AIConsolePage: React.FC = () => {
   const handleReset5h = (id: string) => runAction(async () => {
     await window.electronAPI.ai.reset5h(id);
     await refreshAIProviders();
-    showToast('5小时额度与倒计时已重置');
+    showToast('周期额度与倒计时已重置');
   }, '重置失败');
 
   // Trigger 5h cooldown countdown (mark full or start now)
@@ -372,7 +346,7 @@ export const AIConsolePage: React.FC = () => {
     let active = 0, exhausted = 0;
     for (const p of aiProviders) {
       if (p.reset_5h_at) active++;
-      if (hasExhaustedQuota(p)) exhausted++;
+      if (!availableQuota(p)) exhausted++;
     }
     return { activeCount: active, exhaustedCount: exhausted };
   }, [aiProviders]);
@@ -413,7 +387,7 @@ export const AIConsolePage: React.FC = () => {
       {/* Filters & Search */}
       <div className="surface p-3.5 flex flex-col sm:flex-row items-center justify-between gap-3">
         {/* Tabs */}
-        <div data-tabs className="flex items-center gap-1 text-xs">
+        <div data-tabs className="flex flex-wrap items-center gap-1 text-xs">
           {[
             { id: 'all', label: '全部服务商', count: aiProviders.length },
             {
@@ -442,9 +416,7 @@ export const AIConsolePage: React.FC = () => {
               <span>{tab.label}</span>
               <span
                 className={`text-xs px-1.5 py-0.5 rounded-full font-bold ${
-                  tab.highlight && tab.count > 0
-                    ? 'bg-violet-soft text-violet-ink'
-                    : activeTab === tab.id
+                  (tab.highlight && tab.count > 0) || activeTab === tab.id
                     ? 'bg-violet-soft text-violet-ink'
                     : 'bg-wash text-secondary'
                 }`}
@@ -460,15 +432,17 @@ export const AIConsolePage: React.FC = () => {
           <Search className="w-3.5 h-3.5 text-secondary absolute left-3 top-2.5 pointer-events-none" />
           <input
             type="text"
+            ref={searchInput}
+            aria-label="搜索服务商、模型或备注"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索服务商、模型或备注..."
+            placeholder="搜索服务商、模型或备注…"
             className="w-full bg-wash border border-stroke rounded-lg pl-8 pr-7 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-violet-line"
           />
           {searchQuery && (
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
+              onClick={() => { setSearchQuery(''); searchInput.current?.focus(); }}
               aria-label="清除服务商搜索"
               className="absolute right-2 top-2 text-secondary hover:text-ink transition-colors"
             >
@@ -482,19 +456,19 @@ export const AIConsolePage: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-4">
         {filteredList.length === 0 ? (
           <div className="col-span-full">
-            <EmptyState
+            {aiProviders.length ? <EmptyState icon={Bot} title="没有匹配的服务商"
+              actionText="清除筛选" onAction={() => { setActiveTab('all'); setSearchQuery(''); }} /> : <EmptyState
               icon={Bot}
               title="暂无 AI 服务商配置"
-              description="点击上方“添加 AI 服务商”或点击快速配置模板（OpenAI / DeepSeek / Gemini / Claude），开始监控您的模型使用额度与倒计时！"
+              description="选择上方模板快速配置，或添加自定义服务商。"
               actionText="添加 OpenAI 服务商"
               onAction={() => handleOpenCreate(PRESET_TEMPLATES[0])}
-            />
+            />}
           </div>
         ) : (
           filteredList.map((item) => {
             const countdown5h = item.reset_5h_at;
 
-            const isExhausted5h = item.used_5h >= item.limit_5h;
             const hourly = quotaSummary(item.used_5h,item.limit_5h);
             const weekly = quotaSummary(item.used_weekly,item.limit_weekly);
             const percent5h = hourly.usedPercent, percentWeekly = weekly.usedPercent;
@@ -506,7 +480,7 @@ export const AIConsolePage: React.FC = () => {
                 key={item.id}
                 data-provider-card={item.id}
                 className={`bg-pane rounded-xl border p-5 shadow-sm flex flex-col justify-between transition-colors hover:shadow-md ${
-                  isExhausted5h
+                  !hourly.remaining || !weekly.remaining
                     ? 'border-danger-line ring-1 ring-danger-line bg-danger-soft'
                     : countdown5h
                     ? 'border-violet-line ring-1 ring-violet-line'
@@ -543,6 +517,7 @@ export const AIConsolePage: React.FC = () => {
                       <button
                         type="button"
                         title={item.is_pinned ? '取消置顶' : '置顶'}
+                        aria-label={`置顶 ${item.name}`} aria-pressed={!!item.is_pinned}
                         onClick={() => void handleTogglePin(item)}
                         className={`p-1.5 rounded-lg hover:bg-wash transition-colors ${item.is_pinned ? 'text-warning-ink' : ''}`}
                       >
@@ -551,6 +526,7 @@ export const AIConsolePage: React.FC = () => {
                       <button
                         type="button"
                         title="编辑配置"
+                        aria-label={`编辑 ${item.name} 配置`}
                         onClick={() => handleOpenEdit(item)}
                         className="p-1.5 rounded-lg hover:bg-wash hover:text-action-ink transition-colors"
                       >
@@ -559,6 +535,7 @@ export const AIConsolePage: React.FC = () => {
                       <button
                         type="button"
                         title="删除配置"
+                        aria-label={`删除 ${item.name} 配置`}
                         onClick={() => setConfirmDeleteId(item.id)}
                         className="p-1.5 rounded-lg hover:bg-wash hover:text-danger-ink transition-colors"
                       >
@@ -580,12 +557,12 @@ export const AIConsolePage: React.FC = () => {
                         <div className="flex items-center gap-1.5">
                           <span className="w-2 h-2 rounded-full bg-violet-solid" />
                           <span className="font-mono text-xs font-bold text-violet-ink bg-violet-soft px-2 py-0.5 rounded-md border border-violet-line">
-                            ⏳ <Countdown until={countdown5h} /> 后恢复
+                            ⏳ <Countdown until={countdown5h} /> 后恢复周期额度
                           </span>
                         </div>
-                      ) : isExhausted5h ? (
+                      ) : !hourly.remaining || !weekly.remaining ? (
                         <span className="text-xs font-bold text-danger-ink bg-danger-soft px-2 py-0.5 rounded-md border border-danger-line">
-                          ⚠️ 额度已用尽
+                          ⚠️ {hourly.remaining ? '周额度已用尽' : '周期额度已用尽'}
                         </span>
                       ) : (
                         <span className="text-xs font-medium text-success-ink bg-success-soft px-2 py-0.5 rounded-md border border-success-line">
@@ -606,14 +583,14 @@ export const AIConsolePage: React.FC = () => {
                       </div>
                       <div className="w-full bg-raised h-2 rounded-full overflow-hidden">
                         <div
-                          className={`h-full rounded-full transition-transform duration-300 ${
-                            isExhausted5h
+                          className={`quota-fill h-full rounded-full ${
+                            !hourly.remaining
                               ? 'bg-danger-solid'
                               : percent5h >= 80
                               ? 'bg-warning-solid'
                               : 'bg-violet-solid'
                           }`}
-                          style={{ transform: `scaleX(${percent5h/100})`, transformOrigin: 'left' }}
+                          style={{ transform: `scaleX(${percent5h/100})` }}
                         />
                       </div>
                     </div>
@@ -645,7 +622,7 @@ export const AIConsolePage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => void handleStart5hCountdown(item.id, item.window_5h_hours, true)}
-                            className="px-2.5 py-1 text-xs font-medium text-warning-ink bg-warning-soft hover:brightness-95 border border-warning-line rounded-lg transition-all flex items-center gap-1"
+                            className="px-2.5 py-1 text-xs font-medium text-warning-ink bg-warning-soft hover:brightness-95 border border-warning-line rounded-lg transition-[filter] flex items-center gap-1"
                             title={`标记周期额度已用尽，并开始 ${item.window_5h_hours} 小时倒计时`}
                           >
                             <Play className="w-3 h-3" />
@@ -692,8 +669,8 @@ export const AIConsolePage: React.FC = () => {
                       </div>
                       <div className="w-full bg-raised h-1.5 rounded-full overflow-hidden">
                         <div
-                          className="bg-action-solid h-full rounded-full transition-transform duration-300"
-                          style={{ transform: `scaleX(${percentWeekly/100})`, transformOrigin: 'left' }}
+                          className={`quota-fill h-full rounded-full ${weekly.remaining ? 'bg-action-solid' : 'bg-danger-solid'}`}
+                          style={{ transform: `scaleX(${percentWeekly/100})` }}
                         />
                       </div>
                     </div>
@@ -865,7 +842,7 @@ export const AIConsolePage: React.FC = () => {
                     <input id="provider-window"
                       type="number"
                       step="0.5"
-                      min="1"
+                      min="0.5"
                       max="72"
                       value={formWindowHours}
                       onChange={(e) => setFormWindowHours(Number(e.target.value))}
@@ -969,7 +946,7 @@ export const AIConsolePage: React.FC = () => {
                   rows={2}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder="例如：o1 模型每周配额限制；订阅计划每月 15 号续费..."
+                  placeholder="例如每月 15 日续费…"
                   className="w-full bg-wash border border-stroke rounded-lg px-3 py-2 text-xs text-ink focus:outline-none resize-none"
                 />
               </div>

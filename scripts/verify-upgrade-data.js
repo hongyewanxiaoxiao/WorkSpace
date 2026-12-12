@@ -78,7 +78,10 @@ async function verifyTaskContract({api, database}) {
   const original = await task();
   assert.deepEqual([original.title, original.status, original.priority], ['快速录入', 'todo', 'medium']);
   await assert.rejects(api.tasks.create({}), /任务标题/);
-  for (const [change, error] of [[{title:'　 '}, /标题/], [{status:'hold'}, /状态/], [{priority:'top'}, /优先级/]]) {
+  for (const [change, error] of [
+    [{title:'　 '}, /标题/], [{status:'hold'}, /状态/], [{priority:'top'}, /优先级/],
+    [{plan_date:'2025-02-29'}, /日期/], [{due_date:'2026-2-03'}, /日期/], [{is_archived:'false'}, /开关/],
+  ]) {
     await assert.rejects(api.tasks.create({title:'无效项', ...change}), error);
     await assert.rejects(api.tasks.update(id, {description:'不得部分写入', ...change}), error);
   }
@@ -95,6 +98,23 @@ async function verifyTaskContract({api, database}) {
   const corrected = await task();
   assert.equal(corrected.priority, 'urgent');
   assert(corrected.completed_at && corrected.status === 'completed');
+  await api.tasks.update(id, {...corrected, status:'todo', plan_date:'2024-02-29'});
+  assert.equal((await task()).completed_at, null);
+  await api.tasks.update(id, {plan_date:''});
+  assert.equal((await task()).plan_date, null);
+}
+
+async function verifyTrash({api}) {
+  const task = (await api.tasks.create({title:'已归档任务', is_archived:1})).id;
+  const note = (await api.notes.save({title:'已归档笔记', is_archived:1})).id;
+  for (const [records,id] of [[api.tasks,task],[api.notes,note]]) {
+    await assert.rejects(records.delete(id, 'false'), /开关/);
+    assert((await records.getAll({is_archived:1})).some(item => item.id === id));
+    await records.delete(id);
+    assert((await records.getAll({is_deleted:true})).some(item => item.id === id));
+    await records.delete(id, true);
+    assert(!(await records.getAll({includeDeleted:true,includeArchived:true})).some(item => item.id === id));
+  }
 }
 
 async function verifyOverlappingReminders() {
@@ -151,9 +171,10 @@ async function verifyAuditRegressions() {
   await assert.rejects(api.settings.update({ accent_color: ['blue'] }), /强调色/);
   await assert.rejects(api.family.create({ name: '   ', calendar_type: 'solar', month: 3, day: 15 }), /姓名/);
   await assert.rejects(api.family.create({ name: '异常年份', calendar_type: 'solar', month: 3, day: 15, birth_year: 0 }), /年份/);
+  await assert.rejects(api.family.create({ name: '空日历', calendar_type: null, month: 3, day: 15 }), /月份和日期/);
   await assert.rejects(api.ai.create({ name: '  ' }), /名称/);
   const boolTask = (await api.tasks.create({ title: '布尔标记测试', project: '核心架构审计', is_archived: true })).id;
-  assert.equal((await api.tasks.getAll({ includeArchived: true })).find(t => t.id === boolTask).is_archived, 1);
+  assert.equal((await api.tasks.getAll({ includeArchived: true, search:'核心架构审计' })).find(t => t.id === boolTask).is_archived, 1);
   assert((await api.search.global('核心架构审计')).some(r => r.id === boolTask), 'global search must match task project');
   const archivedNote = (await api.notes.save({ title: '归档检索标记', content: 'body', is_archived: true })).id;
   const noteHit = (await api.search.global('归档检索标记')).find(r => r.id === archivedNote);
@@ -161,13 +182,21 @@ async function verifyAuditRegressions() {
 
   // ai:update with explicit undefined fields must still persist expired quota rollover.
   const aiId = (await api.ai.create({ name: '过期滚动校验', limit_5h: 10, used_5h: 7, reset_5h_at: new Date(0).toISOString() })).id;
-  await api.ai.update(aiId, { name: '过期滚动校验2', used_5h: undefined });
+  const patch = Object.freeze({ name: '  过期滚动校验2  ', used_5h: undefined });
+  await api.ai.update(aiId, patch);
   const updatedAi = (await api.ai.getAll()).find(p => p.id === aiId);
+  assert.equal(updatedAi.name, '过期滚动校验2');
   assert.equal(updatedAi.used_5h, 0);
   assert.equal(updatedAi.reset_5h_at, null);
+  await assert.rejects(api.ai.recordUsage(aiId, 1, 'false'), /开关/);
+  await assert.rejects(api.ai.start5hCountdown(aiId, 1, 'false'), /开关/);
+  assert.equal((await api.ai.recordUsage(aiId, 1, false)).used_weekly, 0);
 
   // Legacy empty-string JSON columns in remind_days / notify_lead_days must not crash reads or reminders.
   const emptyJsonFam = (await api.family.create({ name: '空串提醒', calendar_type: 'solar', month: 6, day: 15, remind_days: null })).id;
+  await assert.rejects(api.family.update(emptyJsonFam, {calendar_type:null}), /月份和日期/);
+  await api.family.update(emptyJsonFam, {calendar_type:undefined, day:15, is_leap_month:1});
+  assert.equal((await api.family.getAll()).find(f => f.id === emptyJsonFam).is_leap_month, 0);
   database.run("UPDATE family_members SET remind_days = '' WHERE id = ?", [emptyJsonFam]);
   database.run("UPDATE app_settings SET notify_lead_days = '' WHERE id = 'settings'");
   assert.equal((await api.family.getAll()).find(f => f.id === emptyJsonFam).remind_days, null);
@@ -175,13 +204,22 @@ async function verifyAuditRegressions() {
   await deliverNewReminders(database, msgs => { delivered.push(...msgs); return true; }, new Date(2027, 5, 15, 9));
   assert(delivered.some(m => m.includes('空串提醒')));
 
-  // validateRestoredRecords must reject NULL calendar_type, solar 4/31, and invalid birth_year.
+  // Reject invalid records and settings before replacing the active database.
   const SQL = await initSqlJs();
   const baseBytes = fs.readFileSync(database.getDbPath());
+  const account = "INSERT INTO finance_accounts(id,name,kind,icon,color,opening_cents) VALUES('a','账户','cash','cash','jade',0);";
+  const entry = "INSERT INTO finance_transactions VALUES('e','expense','a',NULL,100,'2026-12-12','餐饮','','');";
   for (const [label, sql] of [
     ['null-cal', `UPDATE family_members SET calendar_type = NULL WHERE id = '${emptyJsonFam}'`],
     ['solar-4-31', `UPDATE family_members SET calendar_type = 'solar', month = 4, day = 31 WHERE id = '${emptyJsonFam}'`],
     ['bad-year', `UPDATE family_members SET birth_year = 0 WHERE id = '${emptyJsonFam}'`],
+    ['negative-retention', "UPDATE app_settings SET backup_retention_days=-3"],
+    ['invalid-startup', "UPDATE app_settings SET launch_at_startup='false'"],
+    ['fractional-cents', account + 'UPDATE finance_accounts SET opening_cents=0.5'],
+    ['text-budget', "INSERT INTO finance_budgets VALUES('2026-12','错误')"],
+    ['bad-ledger-day', account + entry + "UPDATE finance_transactions SET day='2026-02-29'"],
+    ['large-entry', account + entry + 'UPDATE finance_transactions SET amount_cents=99999999999999'],
+    ['fractional-usage', 'UPDATE ai_providers SET used_5h=1.5'],
   ]) {
     const mutated = new SQL.Database(Uint8Array.from(baseBytes));
     mutated.run(sql);
@@ -189,6 +227,7 @@ async function verifyAuditRegressions() {
     fs.writeFileSync(badPath, mutated.export());
     mutated.close();
     assert(!database.restoreBackup(badPath).success, `restore should reject ${label}`);
+    assert.deepEqual(fs.readFileSync(database.getDbPath()), baseBytes);
   }
 
   // Overlapping power-resume maintenance(true) during an in-flight scan must still publish refresh.
@@ -216,6 +255,7 @@ async function verifyAuditRegressions() {
   const a = await workspace('source'),
     name = 'wall-' + 'a'.repeat(32) + '.png';
   await verifyTaskContract(a);
+  await verifyTrash(a);
   const media = fs.readFileSync(path.resolve('src/assets/alpine-lake.png'));
   const backdrop = path.join(a.database.getDataDir(), 'backgrounds');
   fs.mkdirSync(backdrop, { recursive: true });
@@ -232,7 +272,9 @@ async function verifyAuditRegressions() {
   await assert.rejects(a.api.tasks.update(task, {tags:[null]}));
   await assert.rejects(a.api.family.delete('already-deleted'));
   const savedProfile = await a.api.profile.get();
-  await a.api.profile.update({profession:'编辑'});
+  await a.api.profile.update({profession:'编辑', nickname:'测试用户'});
+  await a.api.profile.update({nickname:''});
+  assert.equal((await a.api.profile.get()).nickname, '');
   assert.deepEqual((await a.api.profile.get()).links, savedProfile.links);
   const literal = (await a.api.notes.save({title:'质量_%!'})).id;
   await a.api.notes.save({title:'质量Xabc!'});

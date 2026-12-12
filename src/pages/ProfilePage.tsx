@@ -58,7 +58,7 @@ export function ProfilePage() {
       <section className="surface settings-card">
         <div className="section-heading"><span className="section-icon"><UserRound size={18} /></span><h3>基本资料</h3></div>
         <div className="profile-avatar-list" aria-label="头像">
-          {[...new Set([form.avatar, ...avatars])].map(avatar => (
+          {[...new Set([...avatars, form.avatar])].map(avatar => (
             <button key={avatar} type="button" className="avatar-option" aria-label={`选择头像 ${avatar}`}
               aria-pressed={form.avatar === avatar} onClick={() => setForm({ ...form, avatar })}>{avatar}</button>
           ))}

@@ -26,6 +26,7 @@ import { EmptyState } from '../components/common/EmptyState';
 
 type TaskTab = 'all' | 'today' | 'in_progress' | 'overdue' | 'completed' | 'archived' | 'trash';
 const baseCategories = ['工作', '代码', '学习', '生活'];
+const priorityWeight = { urgent: 1, high: 2, medium: 3, low: 4 };
 const scopeFor = (tab: TaskTab) => tab === 'trash' || tab === 'archived' ? tab : 'active';
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -37,6 +38,7 @@ export const TasksPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState('');
   const [selectedProject, setSelectedProject] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   // Modal State
   const [modalOpen, setModalOpen] = useState(false);
@@ -64,6 +66,7 @@ export const TasksPage: React.FC = () => {
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
   const scope = scopeFor(activeTab);
+  const hasFilters = !!(selectedProject || selectedCategory || searchQuery.trim()) || (scope === 'active' && activeTab !== 'all');
   const scopedTasks = useMemo(() => tasks.filter(t => scope === 'trash' ? t.is_deleted :
     !t.is_deleted && Boolean(t.is_archived) === (scope === 'archived')), [tasks, scope]);
   const allProjects = useMemo(() => [...new Set(scopedTasks.map(t => t.project).filter((p): p is string => !!p))], [scopedTasks]);
@@ -97,62 +100,19 @@ export const TasksPage: React.FC = () => {
       if (activeTab === 'completed' && t.status !== 'completed') return false;
       if (selectedCategory && t.category !== selectedCategory) return false;
       if (selectedProject && t.project !== selectedProject) return false;
-      // Search query
-      if (term) {
-        const matchTitle = t.title.toLowerCase().includes(term);
-        const matchDesc = (t.description || '').toLowerCase().includes(term);
-        const matchTags = (t.tags || []).some((tag) => tag.toLowerCase().includes(term));
-        const matchProject = (t.project || '').toLowerCase().includes(term);
-        if (!matchTitle && !matchDesc && !matchTags && !matchProject) return false;
-      }
-
-      return true;
+      return !term || t.title.toLowerCase().includes(term) || t.description?.toLowerCase().includes(term) ||
+        t.project?.toLowerCase().includes(term) || t.tags?.some(tag => tag.toLowerCase().includes(term));
     });
 
-    const priorityWeight: Record<string, number> = {
-      urgent: 1,
-      high: 2,
-      medium: 3,
-      low: 4,
-    };
-
-    // Sort order:
-    // 1. Completion status: uncompleted (0) goes to top, completed (1) sinks to bottom
-    // 2. Date grouping: same plan_date stays together!
-    //    For uncompleted: chronological order (overdue -> today -> tomorrow -> future -> no date)
-    //    For completed: recent dates first
-    // 3. Same date & status: priority (urgent > high > medium > low)
-    // 4. Creation time DESC
+    // Open tasks oldest first, completed tasks newest first. Unscheduled tasks end each group.
     list.sort((a, b) => {
-      const aDone = a.status === 'completed' ? 1 : 0;
-      const bDone = b.status === 'completed' ? 1 : 0;
-      if (aDone !== bDone) {
-        return aDone - bDone;
-      }
-
-      // Same completion status: group identical dates together
-      if (a.plan_date && b.plan_date) {
-        if (a.plan_date !== b.plan_date) {
-          if (aDone === 0) {
-            return a.plan_date.localeCompare(b.plan_date);
-          } else {
-            return b.plan_date.localeCompare(a.plan_date);
-          }
-        }
-      } else if (a.plan_date && !b.plan_date) {
-        return -1;
-      } else if (!a.plan_date && b.plan_date) {
-        return 1;
-      }
-
-      // Same date & status: priority
-      const aPrio = priorityWeight[a.priority] || 3;
-      const bPrio = priorityWeight[b.priority] || 3;
-      if (aPrio !== bPrio) {
-        return aPrio - bPrio;
-      }
-
-      return (b.created_at || '').localeCompare(a.created_at || '');
+      const done = a.status === 'completed';
+      if (done !== (b.status === 'completed')) return done ? 1 : -1;
+      if (!!a.plan_date !== !!b.plan_date) return a.plan_date ? -1 : 1;
+      if (a.plan_date && b.plan_date && a.plan_date !== b.plan_date)
+        return done ? b.plan_date.localeCompare(a.plan_date) : a.plan_date.localeCompare(b.plan_date);
+      return (priorityWeight[a.priority] ?? 3) - (priorityWeight[b.priority] ?? 3) ||
+        (b.created_at || '').localeCompare(a.created_at || '');
     });
 
     return list;
@@ -277,10 +237,7 @@ export const TasksPage: React.FC = () => {
     }
 
     const category = formCategory === '自定义' ? (customCategory.trim() || '其他') : formCategory;
-    const tags = formTagsStr
-      .split(/[,，\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const tags = formTagsStr.split(/[,，\s]+/).filter(Boolean);
 
     const taskPayload = {
       title: formTitle.trim(),
@@ -444,15 +401,17 @@ export const TasksPage: React.FC = () => {
             <Search className="w-4 h-4 text-secondary absolute left-3 top-2.5 pointer-events-none" />
             <input
               type="text"
+              ref={searchInput}
+              aria-label="搜索任务"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索任务标题、描述、标签或项目..."
+              placeholder="搜索任务标题、描述、标签或项目…"
               className="w-full bg-wash border border-stroke rounded-lg pl-9 pr-8 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line"
             />
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => { setSearchQuery(''); searchInput.current?.focus(); }}
                 aria-label="清除任务搜索"
                 className="absolute right-2.5 top-2 text-secondary hover:text-ink transition-colors"
               >
@@ -462,7 +421,7 @@ export const TasksPage: React.FC = () => {
           </div>
 
           {/* Category Filter */}
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <div className="flex items-center min-w-0 gap-1.5 w-full sm:w-auto">
             <span className="text-xs text-secondary shrink-0">分类:</span>
             <Picker searchable aria-label="筛选任务分类"
               value={selectedCategory}
@@ -479,7 +438,7 @@ export const TasksPage: React.FC = () => {
           </div>
 
           {/* Project Filter */}
-          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <div className="flex items-center min-w-0 gap-1.5 w-full sm:w-auto">
             <span className="text-xs text-secondary shrink-0">项目:</span>
             <Picker searchable aria-label="筛选项目"
               value={selectedProject}
@@ -501,14 +460,12 @@ export const TasksPage: React.FC = () => {
       <div className="space-y-2.5">
         {filteredTasks.length === 0 ? (
           <EmptyState
-            title="暂无匹配的任务"
-            description={
-              activeTab === 'trash'
-                ? '回收站目前是空的'
-                : '没有找到符合当前条件或搜索词的任务，点击“新建任务”开始记录吧！'
-            }
-            actionText={activeTab !== 'trash' ? '新建任务' : undefined}
-            onAction={activeTab !== 'trash' ? handleOpenCreate : undefined}
+            title={hasFilters ? '暂无匹配的任务' : activeTab === 'trash' ? '回收站是空的' : activeTab === 'archived' ? '暂无归档任务' : '还没有任务'}
+            actionText={hasFilters ? '清除筛选' : activeTab === 'all' ? '新建任务' : undefined}
+            onAction={hasFilters ? () => {
+              setSearchQuery(''); setSelectedCategory(''); setSelectedProject('');
+              if (scope === 'active') setActiveTab('all');
+            } : handleOpenCreate}
           />
         ) : (
           filteredTasks.map((task, index) => {
@@ -613,12 +570,13 @@ export const TasksPage: React.FC = () => {
                           {/* Quick Interactive plan_date input & display */}
                           <div
                             className="flex items-center gap-1.5 bg-wash hover:bg-action-soft border border-stroke hover:border-action-line px-2 py-0.5 rounded-md transition-colors group/date cursor-pointer"
-                            title="点击可直接快捷修改计划日期，相同日期的任务会自动排在一起"
+                            title={task.is_deleted ? '恢复任务后可修改计划日期' : '修改计划日期'}
                           >
                             <Calendar className="w-3 h-3 text-secondary group-hover/date:text-action-ink" />
                             <span className="text-secondary group-hover/date:text-action-ink font-medium">计划:</span>
                             <input
                               type="date"
+                              disabled={!!task.is_deleted}
                               value={task.plan_date || ''}
                               aria-label={`${task.title} 的计划日期`}
                               onChange={(e) => handleQuickUpdateDate(task.id, e.target.value)}
@@ -640,10 +598,10 @@ export const TasksPage: React.FC = () => {
                         )}
 
                         {task.tags && task.tags.length > 0 && (
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
                             <Tag className="w-3 h-3 text-secondary" />
-                            {task.tags.map((tag) => (
-                              <span key={tag} className="text-secondary bg-wash px-1.5 py-0.5 rounded">
+                            {task.tags.map((tag, i) => (
+                              <span key={i} className="text-secondary bg-wash px-1.5 py-0.5 rounded">
                                 #{tag}
                               </span>
                             ))}
@@ -685,6 +643,7 @@ export const TasksPage: React.FC = () => {
                         <button
                           type="button"
                           title="编辑任务"
+                          aria-label={`编辑任务 ${task.title}`}
                           onClick={() => handleOpenEdit(task)}
                           className="p-1.5 text-secondary hover:text-action-ink hover:bg-action-soft rounded-lg transition-colors"
                         >
@@ -693,6 +652,7 @@ export const TasksPage: React.FC = () => {
                         <button
                           type="button"
                           title="移入回收站"
+                          aria-label={`将 ${task.title} 移入回收站`}
                           onClick={() => void handleDeleteTask(task.id)}
                           className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                         >
@@ -713,6 +673,7 @@ export const TasksPage: React.FC = () => {
                         <button
                           type="button"
                           title="彻底删除"
+                          aria-label={`彻底删除 ${task.title}`}
                           onClick={() => setConfirmDeleteId(task.id)}
                           className="p-1.5 text-secondary hover:text-danger-ink hover:bg-danger-soft rounded-lg transition-colors"
                         >
@@ -749,7 +710,7 @@ export const TasksPage: React.FC = () => {
 
             {/* Modal Body */}
             {editingTask?.source_note_id && <div className="note-source">
-            {sourceNote && !sourceNote.is_deleted ? <button type="button" className="text-action" onClick={()=>void openRecord('notes',sourceNote.id)}>查看来源笔记 · {sourceNote.title || '无标题笔记'}</button>
+            {sourceNote && !sourceNote.is_deleted ? <button type="button" className="text-action" title={sourceNote.title} onClick={()=>void openRecord('notes',sourceNote.id)}>查看来源笔记 · {sourceNote.title || '无标题笔记'}</button>
               : <span>来源笔记已删除</span>}
           </div>}
           <form onSubmit={handleSaveTask} className="p-6 overflow-y-auto space-y-4 flex-1">
@@ -779,7 +740,7 @@ export const TasksPage: React.FC = () => {
                   rows={3}
                   value={formDesc}
                   onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="补充背景、关键步骤或预期验收指标..."
+                  placeholder="补充背景、关键步骤或预期验收指标…"
                   className="w-full bg-wash border border-stroke rounded-lg px-3.5 py-2 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line focus:border-action-line resize-none"
                 />
               </div>
@@ -921,6 +882,7 @@ export const TasksPage: React.FC = () => {
                 <div className="flex gap-2">
                   <input
                     type="text"
+                    aria-label="新子任务"
                     value={newSubtaskInput}
                     onChange={(e) => setNewSubtaskInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -929,7 +891,7 @@ export const TasksPage: React.FC = () => {
                         handleAddSubtask();
                       }
                     }}
-                    placeholder="输入子任务后回车或点击添加..."
+                    placeholder="输入子任务后回车或点击添加…"
                     className="flex-1 bg-wash border border-stroke rounded-lg px-3 py-1.5 text-xs text-ink placeholder-secondary focus:outline-none focus:ring-2 focus:ring-action-line"
                   />
                   <button

@@ -146,7 +146,16 @@
   Delete "$INSTDIR\vk_swiftshader.dll"
   Delete "$INSTDIR\vulkan-1.dll"
   Delete "$INSTDIR\uninstallerIcon.ico"
-  Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+  ; A short-lived read handle can outlast the original uninstaller process.
+  StrCpy $R1 8
+  wb_remove_uninstaller:
+    Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+    IfFileExists "$INSTDIR\${UNINSTALL_FILENAME}" 0 wb_uninstaller_removed
+    IntOp $R1 $R1 - 1
+    IntCmp $R1 0 wb_uninstaller_removed
+    Sleep 100
+    Goto wb_remove_uninstaller
+  wb_uninstaller_removed:
   Delete "$INSTDIR\.workbench-installed"
   RMDir "$INSTDIR"
   ClearErrors
